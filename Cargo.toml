@@ -1,0 +1,12 @@
+[package]
+name = "wallpaper-surface-sdk"
+version = "0.1.0"
+edition = "2024"
+description = "Portable latest-frame surface lifecycle for embeddable wallpaper renderers (prototype)"
+license = "Apache-2.0"
+authors = ["kviron"]
+repository = "https://github.com/kviron/wallpaper-surface"
+publish = false
+include = ["/Cargo.toml", "/README.md", "/LICENSE", "/NOTICE", "/docs/*.md", "/src/*.rs", "/tests/*.rs", "/tests/*.mjs", "/tests/*.html", "/examples/*.rs", "/examples/*.html", "/web/*.mjs"]
+
+[dependencies]

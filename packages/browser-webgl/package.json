@@ -1,0 +1,12 @@
+{
+  "name": "@wallpaper-surface/browser-webgl",
+  "version": "0.1.0",
+  "private": true,
+  "license": "Apache-2.0",
+  "author": "kviron",
+  "repository": {"type": "git", "url": "https://github.com/kviron/wallpaper-surface.git", "directory": "packages/browser-webgl"},
+  "description": "Local checked-raster browser-owned WebGL2 wallpaper surface",
+  "type": "module",
+  "exports": {".": {"types": "./index.d.ts", "import": "./index.mjs"}},
+  "files": ["index.mjs", "index.d.ts", "renderer.mjs", "README.md", "LICENSE", "NOTICE"]
+}

@@ -1,0 +1,54 @@
+name: SDK checks
+
+on:
+  push:
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  rust:
+    strategy:
+      matrix:
+        os: [ubuntu-latest, windows-latest]
+    runs-on: ${{ matrix.os }}
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+        with:
+          persist-credentials: false
+      - name: Require installed stable toolchain
+        run: rustc +stable --version
+      - name: Offline Rust tests
+        run: cargo +stable test --offline --locked --all-targets
+
+  browser:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+        with:
+          persist-credentials: false
+      - name: Require preinstalled toolchains and browser
+        shell: bash
+        run: |
+          set -euo pipefail
+          rustc +stable --version
+          node --version
+          npm --version
+          tar --version
+          chrome="$(command -v google-chrome || command -v google-chrome-stable || command -v chromium || command -v chromium-browser || true)"
+          if [ -z "$chrome" ]; then
+            echo 'Installed Chrome/Chromium required; browser gate was not run.' >&2
+            exit 1
+          fi
+          "$chrome" --version
+          echo "CHROMIUM_PATH=$chrome" >> "$GITHUB_ENV"
+      - name: Build local synthetic transport probe offline
+        run: cargo +stable build --release --example stdio_probe --offline --locked
+      - name: Dependency-free transport browser tests
+        run: node --test tests/browser-bridge.test.mjs
+      - name: Standalone public ESM package and procedural browser proof (software GL)
+        env:
+          CHROMIUM_SOFTWARE_GL: '1'
+        run: node --test examples/browser-webgl/package.test.mjs

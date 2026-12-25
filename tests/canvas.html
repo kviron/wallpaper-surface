@@ -1,0 +1,45 @@
+<!doctype html><meta charset="utf-8"><title>Canvas adapter regression fixture</title><canvas></canvas><canvas></canvas><output id="result">running</output>
+<script type="module">
+import {createCanvasPresenter} from "../web/canvas-presenter.mjs";
+const [a,b]=document.querySelectorAll("canvas");
+const host=createCanvasPresenter(a), other=createCanvasPresenter(b);
+const eq=(a,b)=>{if(JSON.stringify(a)!==JSON.stringify(b))throw Error("unexpected value: "+JSON.stringify(a));};
+const bytes=new Uint8ClampedArray([10,22,44,255,1,2,3,255]);
+const pixels=()=>[...a.getContext("2d").getImageData(0,0,a.width,a.height).data];
+try{
+ const g=host.configure("1",2,1), foreign=other.configure("1",2,1);
+ eq(host.paint(foreign,"1",bytes),"stale");
+ eq(host.paint(g,"18446744073709551616",bytes),"invalid");
+ eq(host.paint(g,"1",bytes.slice(0,4)),"invalid");
+ eq(host.paint(g,"1",bytes),"presented");eq(pixels(),[...bytes]);
+ eq(host.paint(g,"1",new Uint8ClampedArray(8)),"stale");eq(pixels(),[...bytes]);
+ const g2=host.configure("2",1,2);
+ eq(host.paint(g,"2",bytes),"stale");eq(pixels(),[0,0,0,0,0,0,0,0]);
+ eq(host.paint(g2,"2",bytes),"presented");eq(pixels(),[...bytes]);
+ host.close();host.close();eq(host.paint(g2,"3",bytes),"stale");eq(pixels(),[0,0,0,0,0,0,0,0]);
+
+ // Context and canvas failure regressions use an inert test double.
+ let lost=false, loseDuringDraw=false, failDraw=false, failClear=false, failResize=false;
+ let width=1,height=1;
+ const ctx={isContextLost:()=>lost,
+   putImageData(){if(failDraw)throw Error("draw failed");if(loseDuringDraw)lost=true;},
+   clearRect(){if(failClear)throw Error("clear failed");}};
+ const mock={getContext:()=>ctx,get width(){return width;},set width(value){if(failResize)throw Error("resize failed");width=value;},
+   get height(){return height;},set height(value){height=value;}};
+ const checked=createCanvasPresenter(mock);
+ const m=checked.configure("1",2,1);
+ lost=true;eq(checked.paint(m,"1",bytes),"unavailable");
+ lost=false;loseDuringDraw=true;eq(checked.paint(m,"1",bytes),"unavailable");
+ lost=false;loseDuringDraw=false;failDraw=true;eq(checked.paint(m,"1",bytes),"unavailable");
+ failDraw=false;eq(checked.paint(m,"1",bytes),"presented");
+ failResize=true;let resizeFailed=false;
+ try{checked.configure("2",1,2);}catch{resizeFailed=true;}
+ eq(resizeFailed,true);eq(checked.paint(m,"2",bytes),"stale");
+ failResize=false;let secondFailed=false;try{checked.configure("2",1,2);}catch{secondFailed=true;}
+ eq(secondFailed,true);
+ const m3=checked.configure("3",1,2);
+ eq(checked.paint(m3,"2",bytes),"presented");
+ failClear=true;checked.close();checked.close();eq(checked.paint(m3,"3",bytes),"stale");
+ document.querySelector("#result").textContent="passed";
+}catch(e){document.querySelector("#result").textContent="failed: "+e.message;throw e;}finally{other.close();}
+</script>

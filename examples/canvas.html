@@ -1,0 +1,19 @@
+<!doctype html>
+<html lang="en"><meta charset="utf-8"><title>Canvas presenter · synthetic frame</title>
+<h1>Canvas presenter</h1>
+<p>Local generated pixels, not a Wallpaper Engine project.</p>
+<canvas aria-label="Synthetic RGBA8 frame">Canvas unavailable.</canvas>
+<p id="status" role="status"></p>
+<script type="module">
+import {createCanvasPresenter} from "../web/canvas-presenter.mjs";
+const output=document.querySelector("canvas");
+const host=createCanvasPresenter(output);
+const frame=host.configure("1",128,80);
+const pixels=new Uint8ClampedArray(frame.bytes);
+for(let y=0;y<frame.height;y++)for(let x=0;x<frame.width;x++){
+  const i=(y*frame.width+x)*4;
+  pixels[i]=x*2; pixels[i+1]=y*3; pixels[i+2]=128; pixels[i+3]=255;
+}
+document.querySelector("#status").textContent=host.paint(frame,"1",pixels);
+window.addEventListener("pagehide",()=>host.close(),{once:true});
+</script></html>
