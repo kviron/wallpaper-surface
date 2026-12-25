@@ -31,16 +31,28 @@ async function syntheticVideo(){
 }
 const events={urls:0,revokes:0,plays:0,callbacks:0,decodes:0,uploads:0,directUploads:0,deletes:0};
 const created=new Set(),revoked=new Set(),snapshots=new Map(),sampleByCanvas=new WeakMap();
+const mediaDiagnostics=[];let recorded=null;
 let heldBitmap=null,holdBitmap=false,heldPlay=null,holdPlay=false,holdRaf=false,heldRaf=null,lastDirectUploadCallback=0,holdVideoCallback=false,heldVideoCallback=null;
 const original={decode:globalThis.createImageBitmap.bind(globalThis),url:URL.createObjectURL.bind(URL),revoke:URL.revokeObjectURL.bind(URL),
  play:HTMLMediaElement.prototype.play,rvfc:HTMLVideoElement.prototype.requestVideoFrameCallback,
- upload:WebGL2RenderingContext.prototype.texImage2D,drop:WebGL2RenderingContext.prototype.deleteTexture,raf:globalThis.requestAnimationFrame.bind(globalThis)};
+ upload:WebGL2RenderingContext.prototype.texImage2D,drop:WebGL2RenderingContext.prototype.deleteTexture,raf:globalThis.requestAnimationFrame.bind(globalThis),
+ createElement:document.createElement,createDescriptor:Object.getOwnPropertyDescriptor(document,"createElement")};
 function pixelAt(drawable,x,y){
  const c=document.createElement('canvas');c.width=c.height=1;
  const ctx=c.getContext('2d',{willReadFrequently:true});ctx.drawImage(drawable,x,y,1,1,0,0,1,1);
  return [...ctx.getImageData(0,0,1,1).data];
 }
 function instrument(){
+ // Record factual metadata/error before the SDK handler retires its element.
+ // Observe only the generated local fixture, without changing media behavior.
+ document.createElement=function(...args){
+  const node=Reflect.apply(original.createElement,this,args);
+  if(node instanceof HTMLVideoElement)for(const event of ['loadedmetadata','error'])node.addEventListener(event,()=>{
+   mediaDiagnostics.push({event,width:node.videoWidth,height:node.videoHeight,readyState:node.readyState,networkState:node.networkState,
+    srcMatches:node.src===node.currentSrc,muted:node.muted,volume:node.volume,errorCode:node.error?.code??null});
+  });
+  return node;
+ };
  URL.createObjectURL=blob=>{const url=original.url(blob);created.add(url);events.urls++;return url;};
  URL.revokeObjectURL=url=>{if(created.has(url)){revoked.add(url);events.revokes++;}return original.revoke(url);};
  HTMLMediaElement.prototype.play=function(...args){
@@ -78,6 +90,7 @@ function instrument(){
  });
 }
 function restore(){
+ if(original.createDescriptor)Object.defineProperty(document,"createElement",original.createDescriptor);else delete document.createElement;
  globalThis.createImageBitmap=original.decode;URL.createObjectURL=original.url;URL.revokeObjectURL=original.revoke;
  HTMLMediaElement.prototype.play=original.play;HTMLVideoElement.prototype.requestVideoFrameCallback=original.rvfc;
  WebGL2RenderingContext.prototype.texImage2D=original.upload;WebGL2RenderingContext.prototype.deleteTexture=original.drop;globalThis.requestAnimationFrame=original.raf;
@@ -223,7 +236,7 @@ async function videoDisplayProof(source,mode){
 }
 
 try{
- const blob=await syntheticVideo();
+ const blob=await syntheticVideo();recorded={bytes:blob.size,mime:blob.type};
  check(videoSurfaceFactory.apiVersion===1&&videoSurfaceFactory.create===createVideoSurface,'actual package export');
  check(typeof original.rvfc==='function'&&typeof HTMLVideoElement.prototype.cancelVideoFrameCallback==='function','native frame callback unavailable');
  instrument();
@@ -239,7 +252,8 @@ try{
   // Delay only completion of a real browser play() Promise, then hide/resume
   // before releasing it. The stale completion must not pause newer visibility.
   holdPlay=true;a.port.setVisible(true);
-  await wait(()=>heldPlay,'actual play promise hold');
+  await wait(()=>heldPlay||a.errors.length,'actual play promise hold');
+  check(!a.errors.length&&heldPlay,'video startup before play: '+a.errors[0]);
   const v=heldPlay.video;
   check(v.muted&&v.defaultMuted&&v.volume===0&&v.loop&&v.playbackRate===1&&!v.controls,'muted loop policy');
   a.port.setVisible(false);const stoppedTime=v.currentTime;
@@ -313,5 +327,5 @@ try{
  const result={passed:true,positive,direct,display,errors,counts:counts(),silentInput:true,notes:'Same original procedural silent VP8 input, default snapshots and explicit direct video texture; no physical FPS or zero-copy claim'};
  restore();await fetch('/result',{method:'POST',body:JSON.stringify(result)});
 }catch(error){
- restore();await fetch('/result',{method:'POST',body:JSON.stringify({passed:false,error:String(error),stack:error?.stack,events})});
+ restore();await fetch('/result',{method:'POST',body:JSON.stringify({passed:false,error:String(error),stack:error?.stack,events,recorded,mediaDiagnostics})});
 }
