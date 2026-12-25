@@ -1,4 +1,4 @@
-import {createBrowserRenderer} from "./renderer.mjs";
+import {createBrowserRenderer,checkedDisplay} from "./renderer.mjs";
 const raster=new Set(["image/png","image/jpeg","image/webp"]);
 const positive=n=>Number.isSafeInteger(n)&&n>0;
 function checkedSource(source){
@@ -16,7 +16,7 @@ export function createImageSurface({canvas,source,dim,signal,onFrame,onError}){
  const selection=checkedSource(source);
  if(!Number.isFinite(dim)||dim<0||dim>1)throw new RangeError("Invalid image dim");
  if(!(canvas instanceof HTMLCanvasElement)||!(signal instanceof AbortSignal)||typeof onFrame!=="function"||typeof onError!=="function")throw new TypeError("Expected surface callbacks and owner signal");
- let disposed=false,visible=false,engine,latest,attempt=0,decoding=false,queued=false,presented=false;
+ let disposed=false,visible=false,engine,latest,attempt=0,decoding=false,queued=false,presented=false,display;
  const allowed=()=>!disposed&&visible&&!document.hidden&&latest!==undefined&&!signal.aborted;
  function dispose(){
   if(disposed)return;disposed=true;visible=false;attempt++;
@@ -34,6 +34,7 @@ export function createImageSurface({canvas,source,dim,signal,onFrame,onError}){
      if(!allowed()||surface!==canvas||surface.width!==latest.width||surface.height!==latest.height)return;
      queued=false;presented=true;onFrame({...latest});
     }});
+    if(display)engine.setDisplay(display);
     engine.validateSourceSize(selection.width,selection.height);
     engine.resize(latest.width,latest.height);
    }
@@ -60,6 +61,11 @@ export function createImageSurface({canvas,source,dim,signal,onFrame,onError}){
    if(allowed()&&token!==attempt&&!presented)pump();
   }
  }
+ function setDisplay(options){
+  if(disposed)return;
+  const next=checkedDisplay(options); // Reject invalid controls before any mutation or resource work.
+  display=next;engine?.setDisplay(next);
+ }
  function resize(size){
   if(disposed)return;
   try{
@@ -80,6 +86,6 @@ export function createImageSurface({canvas,source,dim,signal,onFrame,onError}){
  }
  if(signal.aborted)dispose();
  else {signal.addEventListener("abort",dispose,{once:true});document.addEventListener("visibilitychange",visibilityChanged);}
- return {resize,setVisible,dispose};
+ return {resize,setDisplay,setVisible,dispose};
 }
 export {createVideoSurface,videoSurfaceFactory} from './video.mjs';

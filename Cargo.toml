@@ -7,6 +7,6 @@ license = "Apache-2.0"
 authors = ["kviron"]
 repository = "https://github.com/kviron/wallpaper-surface"
 publish = false
-include = ["/Cargo.toml", "/README.md", "/LICENSE", "/NOTICE", "/docs/*.md", "/src/*.rs", "/tests/*.rs", "/tests/*.mjs", "/tests/*.html", "/examples/*.rs", "/examples/*.html", "/web/*.mjs"]
+include = ["/Cargo.toml", "/README.md", "/LICENSE", "/NOTICE", "/docs/*.md", "/src/*.rs", "/tests/*.rs", "/tests/*.mjs", "/tests/*.html", "/tests/display-goldens.json", "/examples/*.rs", "/examples/*.html", "/web/*.mjs"]
 
 [dependencies]

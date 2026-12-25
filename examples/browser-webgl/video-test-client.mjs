@@ -31,7 +31,7 @@ async function syntheticVideo(){
 }
 const events={urls:0,revokes:0,plays:0,callbacks:0,decodes:0,uploads:0,directUploads:0,deletes:0};
 const created=new Set(),revoked=new Set(),snapshots=new Map(),sampleByCanvas=new WeakMap();
-let heldBitmap=null,holdBitmap=false,heldPlay=null,holdPlay=false,holdRaf=false,heldRaf=null,lastDirectUploadCallback=0;
+let heldBitmap=null,holdBitmap=false,heldPlay=null,holdPlay=false,holdRaf=false,heldRaf=null,lastDirectUploadCallback=0,holdVideoCallback=false,heldVideoCallback=null;
 const original={decode:globalThis.createImageBitmap.bind(globalThis),url:URL.createObjectURL.bind(URL),revoke:URL.revokeObjectURL.bind(URL),
  play:HTMLMediaElement.prototype.play,rvfc:HTMLVideoElement.prototype.requestVideoFrameCallback,
  upload:WebGL2RenderingContext.prototype.texImage2D,drop:WebGL2RenderingContext.prototype.deleteTexture,raf:globalThis.requestAnimationFrame.bind(globalThis)};
@@ -50,7 +50,7 @@ function instrument(){
   return pending.then(()=>new Promise(resolve=>{heldPlay={video:this,release:resolve};}));
  };
  HTMLVideoElement.prototype.requestVideoFrameCallback=function(cb){
-  return original.rvfc.call(this,(now,meta)=>{events.callbacks++;cb(now,meta);});
+  return original.rvfc.call(this,(now,meta)=>{events.callbacks++;if(holdVideoCallback){holdVideoCallback=false;heldVideoCallback=()=>cb(now,meta);return;}cb(now,meta);});
  };
  globalThis.createImageBitmap=async(source,...args)=>{
   const bitmap=await original.decode(source,...args);
@@ -82,14 +82,14 @@ function restore(){
  HTMLMediaElement.prototype.play=original.play;HTMLVideoElement.prototype.requestVideoFrameCallback=original.rvfc;
  WebGL2RenderingContext.prototype.texImage2D=original.upload;WebGL2RenderingContext.prototype.deleteTexture=original.drop;globalThis.requestAnimationFrame=original.raf;
 }
-function make(source,mode){
+function make(source,mode,expectedPixel){
  const canvas=document.createElement('canvas');document.body.append(canvas);
  const controller=new AbortController(),frames=[],errors=[];
  const port=videoSurfaceFactory.create({canvas,source,dim:DIM,mode,signal:controller.signal,onFrame(size){
   const input=sampleByCanvas.get(canvas);
   check(input,'presented callback requires actual current uploaded video source');
   const actual=pixelAt(canvas,Math.floor(size.width/4),Math.floor(size.height/4));
-  const expected=input.map((x,i)=>i===3?x:Math.round(x*(1-DIM)));
+  const expected=expectedPixel?expectedPixel(input):input.map((x,i)=>i===3?x:Math.round(x*(1-DIM)));
   check(actual.every((x,i)=>Math.abs(x-expected[i])<=2),'native decoded color/grade mismatch '+JSON.stringify({actual,expected}));
   check(canvas.width===size.width&&canvas.height===size.height,'exact reported frame dimensions');
   frames.push({serial:size.serial,width:size.width,height:size.height,pixel:actual});
@@ -184,6 +184,44 @@ async function directProof(source){
  return {positive,negatives};
 }
 
+// Deliberately hold a genuine native frame callback before forwarding it to
+// the SDK. Settings redraw only the already-owned texture, independently of
+// source decode/presentation. Both explicit modes use the same local clip.
+async function videoDisplayProof(source,mode){
+ const display=(brightness,contrast,saturation,fit='cover')=>({fit:{mode:fit,anchor:{horizontal:0,vertical:500},background:[0,0,0,0]},grade:{brightness,contrast,saturation}});
+ function grade(input,g){
+  const b=BigInt(g.brightness),ct=BigInt(g.contrast),st=BigInt(g.saturation),[r,gc,blue,a]=input.map(BigInt),luma=(54n*r+183n*gc+19n*blue+128n)/256n;
+  return [r,gc,blue].map(v=>{const sat=luma*1000n+(v-luma)*st,con=255000000n+(2n*sat-255000n)*ct;
+   const val=con*(1000n-(b<0n?-b:b))+(b>0n?b:0n)*255n*2000000n;return Math.max(0,Math.min(255,Number((val+1000000000n)/2000000000n)));}).concat(Number(a));
+ }
+ let selected;
+ const start=counts(),owner=make({...source,id:'display-'+mode},mode,input=>selected?grade(input,selected.grade):input.map((x,i)=>i===3?x:Math.round(x*(1-DIM))));
+ const release=()=>{const held=heldVideoCallback;heldVideoCallback=null;held?.();};
+ try{
+  owner.port.resize(size(1));owner.port.setVisible(true);
+  await wait(()=>owner.frames.length>=2||owner.errors.length,'video settings initial legacy frame');check(!owner.errors.length,'video initial error '+owner.errors[0]);
+  const player=ownedVideo();holdVideoCallback=true;
+  await wait(()=>heldVideoCallback||owner.errors.length,'held native callback before live display change');check(!owner.errors.length,'native hold error');
+  const before=counts(),frames=owner.frames.length;
+  selected=display(240,650,0,'contain');owner.port.setDisplay(display(-500,1000,1000));owner.port.setDisplay(selected);
+  await wait(()=>owner.frames.length>frames||owner.errors.length,'settings-only redraw of retained texture');check(!owner.errors.length,'settings redraw error '+owner.errors[0]);
+  equal(owner.frames.length,frames+1,'coalesced video settings redraw');noExtra(before,counts(),'display settings do not allocate, decode, upload, play or request another native callback');
+  check(ownedVideo()===player,'retained exact video owner');
+  owner.port.setDisplay(selected);await sleep(80);equal(owner.frames.length,frames+1,'identical display controls do not redraw');
+  let invalid=false;try{owner.port.setDisplay(display(1001,1000,1000))}catch{invalid=true;}check(invalid,'invalid video grade rejected');
+  noExtra(before,counts(),'invalid display controls retain owner');
+  owner.port.setVisible(false);const hidden=counts(),hiddenFrames=owner.frames.length;
+  selected=display(-130,1000,1000,'stretch');owner.port.setDisplay(selected);release();await sleep(150);
+  noExtra(hidden,counts(),'hidden display update has no work');equal(owner.frames.length,hiddenFrames,'hidden display has no frame');
+  owner.port.setVisible(true);await wait(()=>owner.frames.length>hiddenFrames||owner.errors.length,'fresh graded video after visibility');check(!owner.errors.length,'resume display error '+owner.errors[0]);
+  check(ownedVideo()===player,'settings preserved across hide/resume');
+  equal([events.urls-start.urls,events.revokes-start.revokes],[1,0],'one video URL after live display updates');
+  owner.controller.abort();owner.port.setDisplay({});const retired=counts();await sleep(100);noExtra(retired,counts(),'retired display owner inert');
+  equal([events.urls-start.urls,events.revokes-start.revokes,events.deletes-start.deletes],[1,1,1],'exact video display owner cleanup');
+  return {mode,retainedRedraw:true,hiddenInert:true,ownerUnchanged:true};
+ }finally{owner.dispose();holdVideoCallback=false;release();}
+}
+
 try{
  const blob=await syntheticVideo();
  check(videoSurfaceFactory.apiVersion===1&&videoSurfaceFactory.create===createVideoSurface,'actual package export');
@@ -270,8 +308,9 @@ try{
  try{createVideoSurface({canvas:c,source:{...source,mime:'video/mp4'},dim:DIM,signal:new AbortController().signal,onFrame(){},onError(){}});}catch{rejected=true;}
  check(rejected,'unexpected MIME rejected before media resource');
  const direct=await directProof(source);
+ const display=[await videoDisplayProof(source,'snapshot'),await videoDisplayProof(source,'direct')];
  check(created.size===revoked.size&&allClosed(),'all local owner URLs and bitmap resources released');
- const result={passed:true,positive,direct,errors,counts:counts(),silentInput:true,notes:'Same original procedural silent VP8 input, default snapshots and explicit direct video texture; no physical FPS or zero-copy claim'};
+ const result={passed:true,positive,direct,display,errors,counts:counts(),silentInput:true,notes:'Same original procedural silent VP8 input, default snapshots and explicit direct video texture; no physical FPS or zero-copy claim'};
  restore();await fetch('/result',{method:'POST',body:JSON.stringify(result)});
 }catch(error){
  restore();await fetch('/result',{method:'POST',body:JSON.stringify({passed:false,error:String(error),stack:error?.stack,events})});

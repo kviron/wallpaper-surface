@@ -293,3 +293,217 @@ fn fit_into_preserves_output_on_invalid_length() {
     );
     assert_eq!(output, [0x88; 8]);
 }
+
+#[test]
+fn browser_display_goldens_are_exact_portable_rust_fit_then_grade() {
+    use wallpaper_surface_sdk::{Anchor, FitMode, FitOptions, ImageGrade, fit_rgba};
+    let source = [
+        255, 0, 0, 255, 0, 255, 0, 255, 0, 0, 255, 255, 155, 105, 55, 255, 20, 40, 60, 255, 70, 90,
+        110, 255, 128, 128, 128, 255, 250, 200, 150, 255,
+    ];
+    let zero = [0, 0, 0, 0];
+    let cases = [
+        ("cover", FitMode::Cover, 0, 500, 2, 2, 0, 1000, 1000, zero),
+        (
+            "cover",
+            FitMode::Cover,
+            1000,
+            500,
+            2,
+            2,
+            0,
+            1000,
+            1000,
+            zero,
+        ),
+        ("cover", FitMode::Cover, 500, 500, 3, 3, 0, 1000, 1000, zero),
+        (
+            "contain",
+            FitMode::Contain,
+            500,
+            500,
+            4,
+            5,
+            0,
+            1000,
+            1000,
+            [15, 35, 55, 128],
+        ),
+        (
+            "contain",
+            FitMode::Contain,
+            500,
+            1000,
+            4,
+            5,
+            0,
+            1000,
+            1000,
+            [11, 22, 33, 0],
+        ),
+        (
+            "stretch",
+            FitMode::Stretch,
+            17,
+            933,
+            3,
+            5,
+            0,
+            1000,
+            1000,
+            zero,
+        ),
+        (
+            "native",
+            FitMode::Native,
+            1000,
+            1000,
+            6,
+            3,
+            -500,
+            2000,
+            2000,
+            [35, 75, 115, 128],
+        ),
+        ("native", FitMode::Native, 0, 0, 3, 1, 400, 2000, 3000, zero),
+        (
+            "stretch",
+            FitMode::Stretch,
+            500,
+            500,
+            4,
+            2,
+            0,
+            1000,
+            0,
+            zero,
+        ),
+        (
+            "stretch",
+            FitMode::Stretch,
+            500,
+            500,
+            4,
+            2,
+            0,
+            0,
+            65535,
+            zero,
+        ),
+        (
+            "stretch",
+            FitMode::Stretch,
+            500,
+            500,
+            4,
+            2,
+            1000,
+            65535,
+            65535,
+            zero,
+        ),
+        (
+            "stretch",
+            FitMode::Stretch,
+            500,
+            500,
+            4,
+            2,
+            -1000,
+            65535,
+            65535,
+            zero,
+        ),
+        (
+            "cover",
+            FitMode::Cover,
+            333,
+            666,
+            31,
+            17,
+            0,
+            1000,
+            1000,
+            zero,
+        ),
+    ];
+    fn bytes(values: &[u8]) -> String {
+        format!(
+            "[{}]",
+            values
+                .iter()
+                .map(u8::to_string)
+                .collect::<Vec<_>>()
+                .join(",")
+        )
+    }
+    let mut records = Vec::new();
+    for (name, mode, ax, ay, width, height, brightness, contrast, saturation, background) in cases {
+        let mut pixels = fit_rgba(
+            e(4, 2),
+            &source,
+            e(width, height),
+            FitOptions {
+                mode,
+                anchor: Anchor::new(ax, ay).unwrap(),
+                background,
+            },
+        )
+        .unwrap();
+        ImageGrade::new(brightness, contrast, saturation)
+            .unwrap()
+            .apply_rgba8(&mut pixels)
+            .unwrap();
+        records.push(format!(
+            r#"{{"width":{width},"height":{height},"options":{{"fit":{{"mode":"{name}","anchor":{{"horizontal":{ax},"vertical":{ay}}},"background":{}}},"grade":{{"brightness":{brightness},"contrast":{contrast},"saturation":{saturation}}}}},"pixels":{}}}"#,
+            bytes(&background), bytes(&pixels)
+        ));
+    }
+    let json = format!(
+        r#"{{"source":{{"width":4,"height":2,"pixels":{}}},"cases":[{}]}}"#,
+        bytes(&source),
+        records.join(",")
+    );
+    assert_eq!(json, include_str!("display-goldens.json").trim());
+}
+
+#[test]
+fn browser_wide_rational_fit_diagnostic_matches_rust_nearest_samples() {
+    use wallpaper_surface_sdk::{Anchor, FitMode, FitOptions, fit_rgba};
+    let (sw, sh, width, height) = (4000, 1079, 4001, 1081);
+    let mut source = Vec::with_capacity((sw * sh * 4) as usize);
+    for y in 0..sh {
+        for x in 0..sw {
+            source.extend([x as u8, (x >> 8) as u8, y as u8, 255]);
+        }
+    }
+    let actual = fit_rgba(
+        e(sw, sh),
+        &source,
+        e(width, height),
+        FitOptions {
+            mode: FitMode::Cover,
+            anchor: Anchor::new(667, 667).unwrap(),
+            background: [0; 4],
+        },
+    )
+    .unwrap();
+    let index = |s: u32, t: u32, p: u32| {
+        ((2 * (i64::from(s) * 1081 - i64::from(t) * 1079) * 667 + i64::from(2 * p + 1) * 1079000)
+            / 2162000) as u32
+    };
+    let py = height / 2;
+    let sy = index(sh, height, py);
+    let row = &actual[(py * width * 4) as usize..((py + 1) * width * 4) as usize];
+    for (x, pixel) in row.as_chunks::<4>().0.iter().enumerate() {
+        let sx = index(sw, width, x as u32);
+        assert_eq!(pixel, &[sx as u8, (sx >> 8) as u8, sy as u8, 255]);
+    }
+    // Float32 estimation can be one source texel high here. The exact
+    // quotient proof must correct that before sampling, independent of GPU.
+    assert_eq!(index(sw, width, 2578), 2577);
+    assert_eq!(
+        (831807_f32 / 1081000.0 + 2578.0 * (1079000_f32 / 1081000.0)).floor() as u32,
+        2574
+    );
+}

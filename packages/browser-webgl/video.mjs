@@ -1,4 +1,4 @@
-import {createBrowserRenderer} from "./renderer.mjs";
+import {createBrowserRenderer,checkedDisplay} from "./renderer.mjs";
 
 const MIME="video/webm;codecs=vp8";
 const positive=n=>Number.isSafeInteger(n)&&n>0;
@@ -26,7 +26,7 @@ export function createVideoSurface({canvas,source,dim,signal,onFrame,onError,mod
  if(!Number.isFinite(dim)||dim<0||dim>1)throw new RangeError("Invalid video dim");
  if(!(canvas instanceof HTMLCanvasElement)||!(signal instanceof AbortSignal)||typeof onFrame!=="function"||typeof onError!=="function")throw new TypeError("Expected surface callbacks and owner signal");
  let disposed=false,visible=false,latest,epoch=0,headerPending=false,headerChecked=false;
- let media=null,engine=null,engineVisible=false,frameCallback=null,playing=null,decoding=false,queued=null,freshEpoch=-1;
+ let media=null,engine=null,engineVisible=false,frameCallback=null,playing=null,decoding=false,queued=null,freshEpoch=-1,display;
  const allowed=()=>!disposed&&visible&&!document.hidden&&latest!==undefined&&!signal.aborted;
  const current=(owner,ticket)=>allowed()&&media===owner&&epoch===ticket;
  function cancelFrame(){
@@ -107,6 +107,7 @@ export function createVideoSurface({canvas,source,dim,signal,onFrame,onError,mod
     pump();
    }catch(error){fail(error);}
   }});
+  if(display)engine.setDisplay(display);
   engine.validateSourceSize(selection.width,selection.height);
   engine.resize(latest.width,latest.height);
  }
@@ -181,6 +182,11 @@ export function createVideoSurface({canvas,source,dim,signal,onFrame,onError,mod
   }catch(error){if(current(mediaOwner,ticket)&&renderer===engine)fail(error);}
   finally{bitmap?.close();decoding=false;if(allowed())pump();}
  }
+ function setDisplay(options){
+  if(disposed)return;
+  const next=checkedDisplay(options); // Reject invalid controls before any mutation or resource work.
+  display=next;engine?.setDisplay(next);
+ }
  function resize(size){
   if(disposed)return;
   try{
@@ -199,5 +205,5 @@ export function createVideoSurface({canvas,source,dim,signal,onFrame,onError,mod
  }
  if(signal.aborted)dispose();
  else {signal.addEventListener("abort",dispose,{once:true});document.addEventListener("visibilitychange",visibilityChanged);}
- return {resize,setVisible,dispose};
+ return {resize,setDisplay,setVisible,dispose};
 }

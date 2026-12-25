@@ -51,6 +51,7 @@ test('packed ESM silent local video snapshot lifecycle', {timeout:90000},async()
    assert.equal(proof.direct.positive.last.serial,2);assert.equal(proof.direct.positive.decodes,0);
    assert.equal(proof.direct.positive.hideRetired,true);assert.equal(proof.direct.positive.abortRetired,true);
    assert.equal(proof.direct.negatives.length,2);
+   assert.deepEqual(proof.display,['snapshot','direct'].map(mode=>({mode,retainedRedraw:true,hiddenInert:true,ownerUnchanged:true})));
    console.log(JSON.stringify({version:packed.version,integrity:packed.integrity,softwareGLRequested:software,proof}));
   }finally{clearTimeout(watchdog);}
  }finally{

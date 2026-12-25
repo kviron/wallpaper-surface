@@ -1,3 +1,45 @@
+// Browser controls deliberately share the portable Rust fixed-point domains.
+const integerIn=(n,min,max)=>Number.isInteger(n)&&n>=min&&n<=max;
+export function checkedDisplay(options){
+ const fit=options?.fit, anchor=fit?.anchor, supplied=fit?.background, grade=options?.grade;
+ const mode=fit?.mode,horizontal=anchor?.horizontal,vertical=anchor?.vertical;
+ const background=Array.isArray(supplied)&&supplied.length===4?[supplied[0],supplied[1],supplied[2],supplied[3]]:undefined;
+ const brightness=grade?.brightness,contrast=grade?.contrast,saturation=grade?.saturation;
+ if(!['cover','contain','stretch','native'].includes(mode)||!integerIn(horizontal,0,1000)||!integerIn(vertical,0,1000)||
+    !background||background.length!==4||!background.every(n=>integerIn(n,0,255))||
+    !integerIn(brightness,-1000,1000)||!integerIn(contrast,0,65535)||!integerIn(saturation,0,65535))
+  throw new RangeError('Invalid display options');
+ return Object.freeze({fit:Object.freeze({mode,anchor:Object.freeze({horizontal,vertical}),background:Object.freeze(background)}),
+  grade:Object.freeze({brightness,contrast,saturation})});
+}
+const sameDisplay=(a,b)=>a!==undefined&&JSON.stringify(a)===JSON.stringify(b);
+const words=n=>[Number(n&0xffffffffn),Number(n>>32n)];
+const gcd=(a,b)=>{while(b!==0n){const rest=a%b;a=b;b=rest;}return a;};
+// Compute exact visible target spans and the rational source coordinate at
+// their first pixel center. BigInt runs only on settings/source-size changes.
+function axisPlan(source,target,n,d,anchor){
+ const s=BigInt(source),t=BigInt(target),first=2n*(s*d-t*n)*BigInt(anchor)+1000n*n;
+ const step=2000n*n,divisor=2000n*d;
+ const ceil=(a,b)=>a/b+(a%b>0n?1n:0n);
+ const clamp=a=>a<0n?0n:a>t?t:a;
+ const start=clamp(ceil(-first,step)),end=clamp(ceil(s*divisor-first,step));
+ if(start>=end)return {span:[0,0],whole:[0,0],first:[0,0],step:[0,0],divisor:[1,0],fast:true};
+ const origin=first+start*step,common=gcd(gcd(origin,step),divisor);
+ const a=origin/common,b=step/common,c=divisor/common;
+ return {span:[Number(start),Number(end)],whole:[Number(a/c),Number(b/c)],
+  first:words(a%c),step:words(b%c),divisor:words(c),
+  fast:c<=0xffffffffn&&(a%c)+(end-start-1n)*(b%c)<=0xffffffffn};
+}
+function fitPlan(sw,sh,tw,th,fit){
+ let nx=BigInt(sw),dx=BigInt(tw),ny=BigInt(sh),dy=BigInt(th);
+ if(fit.mode==='native')nx=dx=ny=dy=1n;
+ else if(fit.mode!=='stretch'){
+  const horizontal=dx*ny>=dy*nx;
+  if(horizontal===(fit.mode==='cover')){ny=nx;dy=dx;}else{nx=ny;dx=dy;}
+ }
+ return [axisPlan(sw,tw,nx,dx,fit.anchor.horizontal),axisPlan(sh,th,ny,dy,fit.anchor.vertical)];
+}
+
 /** Original browser-owned WebGL2 renderer, one texture upload per accepted source.
  * Internal engine. The public factory handles checked raster decode/lifecycle.
  * Event hooks communicate resource lifecycle only, not diagnostics or timings. */
@@ -22,11 +64,73 @@ export function createBrowserRenderer(canvas,{onPresented=()=>{},onError=()=>{},
  }`);
   fs=compile(gl.FRAGMENT_SHADER,`#version 300 es
  precision highp float;
+ precision highp int;
  uniform sampler2D frame;
  uniform vec2 crop;
  uniform float gain;
+ uniform bool displayEnabled;
+ uniform int targetHeight;
+ uniform ivec4 spans;
+ uniform bvec2 fastAxis;
+ uniform uvec4 wholeParts,firstParts,stepParts,divisorParts;
+ uniform vec4 fillColor;
+ uniform vec3 grade;
  in vec2 uv;out vec4 color;
- void main(){vec4 c=texture(frame,(uv-0.5)*crop+0.5);color=vec4(c.rgb*gain,c.a);}
+ // Exact unsigned 32x32 -> 64 using 16-bit limbs (no extension dependency).
+ uvec2 mul32(uint a,uint b){
+   uint al=a&65535u, ah=a>>16u, bl=b&65535u, bh=b>>16u;
+   uint l=al*bl, t=ah*bl+(l>>16u), h=t>>16u;
+   t=al*bh+(t&65535u);
+   return uvec2((t<<16u)|(l&65535u),ah*bh+h+(t>>16u));
+ }
+ // A 64-bit denominator/remainder times a target coordinate fits 96 bits.
+ uvec3 mul64(uvec2 a,uint b){
+   uvec2 lo=mul32(a.x,b),hi=mul32(a.y,b);
+   uint m=lo.y+hi.x;
+   return uvec3(lo.x,m,hi.y+uint(m<lo.y));
+ }
+ uvec3 add64(uvec3 a,uvec2 b){
+   uint l=a.x+b.x, carry=uint(l<a.x), m=a.y+b.y;
+   uint upper=a.z+uint(m<a.y), n=m+carry;
+   return uvec3(l,n,upper+uint(n<m));
+ }
+ bool less96(uvec3 a,uvec3 b){return a.z<b.z||(a.z==b.z&&(a.y<b.y||(a.y==b.y&&a.x<b.x)));}
+ float approx64(uvec2 a){return float(a.y)*4294967296.0+float(a.x);}
+ int sourceIndex(int p,int begin,uvec2 whole,uvec2 first,uvec2 step,uvec2 divisor,bool fast){
+   uint i=uint(p-begin);
+   if(fast)return int(whole.x+i*whole.y+(first.x+i*step.x)/divisor.x);
+   uvec3 numerator=add64(mul64(step,i),first);
+   // Common path estimates the fractional quotient, then proves it with
+   // exact wide products. Any precision loss takes a bounded binary search.
+   uint q=uint(clamp(floor(approx64(first)/approx64(divisor)+float(i)*(approx64(step)/approx64(divisor))),0.0,float(i+1u)));
+   if(less96(numerator,mul64(divisor,q))||!less96(numerator,mul64(divisor,q+1u))){
+     uint low=0u,high=i+2u;
+     for(int bit=0;bit<32;bit++){
+       if(high-low<=1u)break;
+       uint mid=low+(high-low)/2u;
+       if(less96(numerator,mul64(divisor,mid)))high=mid;else low=mid;
+     }
+     q=low;
+   }
+   return int(whole.x+i*whole.y+q);
+ }
+ void main(){
+   if(!displayEnabled){vec4 c=texture(frame,(uv-0.5)*crop+0.5);color=vec4(c.rgb*gain,c.a);return;}
+   ivec2 p=ivec2(int(gl_FragCoord.x),targetHeight-1-int(gl_FragCoord.y));
+   vec4 c=fillColor;
+   if(p.x>=spans.x&&p.x<spans.y&&p.y>=spans.z&&p.y<spans.w){
+     int x=sourceIndex(p.x,spans.x,wholeParts.xy,firstParts.xy,stepParts.xy,divisorParts.xy,fastAxis.x);
+     int y=sourceIndex(p.y,spans.z,wholeParts.zw,firstParts.zw,stepParts.zw,divisorParts.zw,fastAxis.y);
+     c=texelFetch(frame,ivec2(x,y),0);
+   }
+   if(all(equal(grade,vec3(0.0,1.0,1.0)))){color=c;return;}
+   vec3 rgb=floor(c.rgb*255.0+0.5);
+   float luma=floor((dot(rgb,vec3(54.0,183.0,19.0))+128.0)/256.0);
+   vec3 saturated=vec3(luma)+(rgb-luma)*grade.z;
+   vec3 contrasted=vec3(127.5)+(saturated-127.5)*grade.y;
+   vec3 bright=contrasted*(1.0-abs(grade.x))+255.0*max(grade.x,0.0);
+   color=vec4(floor(clamp(bright,0.0,255.0)+0.5)/255.0,c.a);
+ }
  `);
   program=gl.createProgram();if(!program)throw Error("Program allocation failed");
   gl.attachShader(program,vs);gl.attachShader(program,fs);gl.linkProgram(program);
@@ -36,12 +140,13 @@ export function createBrowserRenderer(canvas,{onPresented=()=>{},onError=()=>{},
   if(vao)gl.deleteVertexArray(vao);if(tex)gl.deleteTexture(tex);if(program)gl.deleteProgram(program);throw error;
  } finally {if(vs)gl.deleteShader(vs);if(fs)gl.deleteShader(fs);}
  const crop=gl.getUniformLocation(program,"crop"), gain=gl.getUniformLocation(program,"gain");
+ const uniforms=Object.fromEntries(['displayEnabled','targetHeight','spans','fastAxis','wholeParts','firstParts','stepParts','divisorParts','fillColor','grade'].map(name=>[name,gl.getUniformLocation(program,name)]));
  gl.useProgram(program);gl.bindVertexArray(vao);gl.activeTexture(gl.TEXTURE0);gl.bindTexture(gl.TEXTURE_2D,tex);
  gl.uniform1i(gl.getUniformLocation(program,"frame"),0);
  gl.texParameteri(gl.TEXTURE_2D,gl.TEXTURE_MIN_FILTER,gl.NEAREST);gl.texParameteri(gl.TEXTURE_2D,gl.TEXTURE_MAG_FILTER,gl.NEAREST);
  gl.texParameteri(gl.TEXTURE_2D,gl.TEXTURE_WRAP_S,gl.CLAMP_TO_EDGE);gl.texParameteri(gl.TEXTURE_2D,gl.TEXTURE_WRAP_T,gl.CLAMP_TO_EDGE);
  const max=gl.getParameter(gl.MAX_TEXTURE_SIZE), viewport=gl.getParameter(gl.MAX_VIEWPORT_DIMS);
- let closed=false,visible=false,generation=0,active=null,pending=null,raf=null,w=canvas.width,h=canvas.height,dirty=true;
+ let closed=false,visible=false,generation=0,active=null,pending=null,raf=null,w=canvas.width,h=canvas.height,dirty=true,display,plan,key,appliedDisplay,appliedGeometry;
  const resource=event=>onResource(event);
  const enabled=()=>!closed&&visible&&!document.hidden;
  const closeBitmap=source=>source?.bitmap?.close();
@@ -94,8 +199,24 @@ export function createBrowserRenderer(canvas,{onPresented=()=>{},onError=()=>{},
     if(canvas.width!==w)canvas.width=w;if(canvas.height!==h)canvas.height=h;
     gl.viewport(0,0,w,h);
     const ratio=(w/h)/(active.width/active.height);
-    gl.uniform2f(crop,Math.min(1,ratio),Math.min(1,1/ratio));
-    gl.uniform1f(gain,(1-dim)*(active.animate?0.9+0.1*Math.sin(ts/500):1));
+    gl.uniform1i(uniforms.displayEnabled,display?1:0);
+    if(display){
+     if(appliedDisplay!==display||!appliedGeometry||appliedGeometry[0]!==active.width||appliedGeometry[1]!==active.height||appliedGeometry[2]!==w||appliedGeometry[3]!==h){
+      const nextKey=JSON.stringify([active.width,active.height,w,h,display.fit]);
+      if(nextKey!==key){plan=fitPlan(active.width,active.height,w,h,display.fit);key=nextKey;}
+      const [x,y]=plan;
+      gl.uniform1i(uniforms.targetHeight,h);
+      gl.uniform4iv(uniforms.spans,[...x.span,...y.span]);
+      gl.uniform2i(uniforms.fastAxis,x.fast?1:0,y.fast?1:0);
+      for(const [name,field] of [['wholeParts','whole'],['firstParts','first'],['stepParts','step'],['divisorParts','divisor']])gl.uniform4uiv(uniforms[name],[...x[field],...y[field]]);
+      gl.uniform4fv(uniforms.fillColor,display.fit.background.map(n=>n/255));
+      gl.uniform3f(uniforms.grade,display.grade.brightness/1000,display.grade.contrast/1000,display.grade.saturation/1000);
+      appliedDisplay=display;appliedGeometry=[active.width,active.height,w,h];
+     }
+    }else{
+     gl.uniform2f(crop,Math.min(1,ratio),Math.min(1,1/ratio));
+     gl.uniform1f(gain,(1-dim)*(active.animate?0.9+0.1*Math.sin(ts/500):1));
+    }
     gl.drawArrays(gl.TRIANGLES,0,3);
     if(gl.isContextLost()||gl.getError()!==gl.NO_ERROR)throw Error("WebGL presentation failed");
     dirty=false;
@@ -128,6 +249,7 @@ export function createBrowserRenderer(canvas,{onPresented=()=>{},onError=()=>{},
   }catch(error){closeBitmap(source);throw error;}
   schedule();return "accepted";
  }
+ function setDisplay(options){if(closed)return;const next=checkedDisplay(options);if(sameDisplay(display,next))return;display=next;dirty=true;schedule();}
  function resize(width,height){if(closed)return;checkSize(width,height,viewport[0],viewport[1]);w=width;h=height;dirty=true;schedule();}
  function setVisible(value){if(closed)return;visible=Boolean(value);if(!enabled())cancel();else{dirty=true;schedule();}}
  function visibility(){if(!enabled())cancel();else{dirty=true;schedule();}}
@@ -139,5 +261,5 @@ export function createBrowserRenderer(canvas,{onPresented=()=>{},onError=()=>{},
   if(!gl.isContextLost()){gl.deleteTexture(tex);gl.deleteVertexArray(vao);gl.deleteProgram(program);gl.clearColor(0,0,0,0);gl.clear(gl.COLOR_BUFFER_BIT);}
  }
  canvas.addEventListener("webglcontextlost",contextLost);document.addEventListener("visibilitychange",visibility);
- return {select,resize,setVisible,discardPending,validateSourceSize,close,state:()=>({closed,generation,active:active?.generation??null,rafPending:raf!==null})};
+ return {select,resize,setDisplay,setVisible,discardPending,validateSourceSize,close,state:()=>({closed,generation,active:active?.generation??null,rafPending:raf!==null})};
 }

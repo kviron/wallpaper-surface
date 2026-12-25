@@ -6,7 +6,7 @@ const here=dirname(fileURLToPath(import.meta.url));
 /** Only fixed demo/package members are served; no request-derived paths. */
 export function createDemoServer({packageRoot=resolve(here,'../../packages/browser-webgl'),onResult}={}){
  const routes=new Map([['/',[join(here,'index.html'),'text/html']],['/demo.mjs',[join(here,'demo.mjs'),'text/javascript']],['/entry.mjs',[join(here,'entry.mjs'),'text/javascript']],['/package/index.mjs',[join(packageRoot,'index.mjs'),'text/javascript']],['/package/renderer.mjs',[join(packageRoot,'renderer.mjs'),'text/javascript']],['/package/video.mjs',[join(packageRoot,'video.mjs'),'text/javascript']]]);
- if(onResult){routes.set('/test.html',[join(here,'test.html'),'text/html']);routes.set('/test-client.mjs',[join(here,'test-client.mjs'),'text/javascript']);routes.set('/video-test.html',[join(here,'video-test.html'),'text/html']);routes.set('/video-test-client.mjs',[join(here,'video-test-client.mjs'),'text/javascript']);}
+ if(onResult){routes.set('/display-goldens.json',[resolve(here,'../../tests/display-goldens.json'),'application/json']);routes.set('/test.html',[join(here,'test.html'),'text/html']);routes.set('/test-client.mjs',[join(here,'test-client.mjs'),'text/javascript']);routes.set('/video-test.html',[join(here,'video-test.html'),'text/html']);routes.set('/video-test-client.mjs',[join(here,'video-test-client.mjs'),'text/javascript']);}
  return createServer(async(req,res)=>{
   try{
    res.setHeader('content-security-policy',"default-src 'none'; script-src 'self' 'unsafe-inline'; style-src 'unsafe-inline'; connect-src 'self'; img-src blob: data:; media-src blob:");

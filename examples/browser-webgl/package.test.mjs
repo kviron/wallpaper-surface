@@ -51,7 +51,7 @@ test('private ESM tarball and standalone procedural browser example', {timeout:6
   if(software)args.push('--use-angle=swiftshader','--enable-unsafe-swiftshader');
   browser=spawn(chrome,[...args,'http://127.0.0.1:'+server.address().port+'/test.html'],{windowsHide:true,stdio:'ignore'});browser.on('error',reject);browser.on('exit',code=>reject(Error('Browser exited before proof: '+code)));
   const watchdog=setTimeout(()=>reject(Error('Standalone browser proof timed out')),30000);
-  try{const proof=await result;assert.equal(proof.passed,true,proof.error);assert.equal(proof.decodeCount,3);assert.ok(proof.frames.length>=4);console.log(JSON.stringify({version:packed.version,integrity,files,softwareGLRequested:software,proof}));}
+  try{const proof=await result;assert.equal(proof.passed,true,proof.error);assert.equal(proof.decodeCount,3);assert.ok(proof.frames.length>=4);assert.deepEqual(proof.display,{rustCases:13,frames:14,sourceUploads:1,decodes:1,hiddenRetained:true,invalidRetained:true});assert.deepEqual(proof.wideFit,{width:4001,height:1081,checkedPixels:4001,diagnosticSource:2577});console.log(JSON.stringify({version:packed.version,integrity,files,softwareGLRequested:software,proof}));}
   finally{clearTimeout(watchdog);}
  }finally{
   if(browser&&browser.exitCode===null&&browser.signalCode===null){const exited=once(browser,'exit');browser.kill();await exited.catch(()=>{});}
