@@ -51,4 +51,4 @@ jobs:
       - name: Standalone public ESM package and procedural browser proof (software GL)
         env:
           CHROMIUM_SOFTWARE_GL: '1'
-        run: node --test examples/browser-webgl/package.test.mjs
+        run: node --test examples/browser-webgl/package.test.mjs examples/browser-webgl/video.test.mjs

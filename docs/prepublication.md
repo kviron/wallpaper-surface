@@ -46,6 +46,7 @@ Explicit source allowlist in Cargo.toml limits future package contents; build ou
 - packages/browser-webgl/index.d.ts
 - packages/browser-webgl/index.mjs
 - packages/browser-webgl/renderer.mjs
+- packages/browser-webgl/video.mjs
 - examples/browser-webgl/README.md
 - examples/browser-webgl/index.html
 - examples/browser-webgl/entry.mjs
@@ -54,8 +55,11 @@ Explicit source allowlist in Cargo.toml limits future package contents; build ou
 - examples/browser-webgl/test.html
 - examples/browser-webgl/test-client.mjs
 - examples/browser-webgl/package.test.mjs
+- examples/browser-webgl/video-test.html
+- examples/browser-webgl/video-test-client.mjs
+- examples/browser-webgl/video.test.mjs
 
-Do not stage target/ or anything not explicitly listed. The Cargo source-package generator also synthesizes Cargo.toml.orig; this is not a separate source file to commit. The approved Apache-2.0 LICENSE and NOTICE must be present in both source packages; the package-local copies must match the root files byte-for-byte. The canonical license text is from https://www.apache.org/licenses/LICENSE-2.0.txt. Keep Cargo publish=false and both npm packages private=true; source publication does not enable registry publication. The root npm archive includes its package.json, root LICENSE/NOTICE/README, the canonical nested index.d.ts, index.mjs and renderer.mjs, and the nested public LICENSE/NOTICE/README that npm automatically includes for the nested package. No other source or private files belong in the archive. The separate nested npm archive contains its own manifest, README, LICENSE/NOTICE, and those same source files.
+Do not stage target/ or anything not explicitly listed. The Cargo source-package generator also synthesizes Cargo.toml.orig and, in a Git checkout, .cargo_vcs_info.json; these are not separate source files to commit. The approved Apache-2.0 LICENSE and NOTICE must be present in both source packages; the package-local copies must match the root files byte-for-byte. The canonical license text is from https://www.apache.org/licenses/LICENSE-2.0.txt. Keep Cargo publish=false and both npm packages private=true; source publication does not enable registry publication. The root npm archive includes its package.json, root LICENSE/NOTICE/README, the canonical nested index.d.ts, index.mjs, renderer.mjs and video.mjs, and the nested public LICENSE/NOTICE/README that npm automatically includes for the nested package. No other source or private files belong in the archive. The separate nested npm archive contains its own manifest, README, LICENSE/NOTICE, and those same source files.
 
 
 

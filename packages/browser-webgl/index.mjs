@@ -82,3 +82,4 @@ export function createImageSurface({canvas,source,dim,signal,onFrame,onError}){
  else {signal.addEventListener("abort",dispose,{once:true});document.addEventListener("visibilitychange",visibilityChanged);}
  return {resize,setVisible,dispose};
 }
+export {createVideoSurface,videoSurfaceFactory} from './video.mjs';

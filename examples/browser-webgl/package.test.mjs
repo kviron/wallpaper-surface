@@ -9,7 +9,7 @@ import {dirname,basename,resolve,join} from 'node:path';
 import {fileURLToPath} from 'node:url';
 import {createDemoServer} from './server.mjs';
 const here=dirname(fileURLToPath(import.meta.url)),source=resolve(here,'../../packages/browser-webgl');
-const files=['LICENSE','NOTICE','README.md','index.d.ts','index.mjs','package.json','renderer.mjs'];
+const files=['LICENSE','NOTICE','README.md','index.d.ts','index.mjs','package.json','renderer.mjs','video.mjs'];
 const digest=(bytes,algorithm,encoding)=>createHash(algorithm).update(bytes).digest(encoding);
 async function installedNpm(){
  const node=dirname(process.execPath);
@@ -39,7 +39,7 @@ test('private ESM tarball and standalone procedural browser example', {timeout:6
   for(const file of files)assert.deepEqual(await readFile(join(extracted,file)),await readFile(join(source,file)));
   const packageJson=JSON.parse(await readFile(join(extracted,'package.json'),'utf8'));
   assert.equal(packageJson.private,true);assert.equal(packageJson.license,'Apache-2.0');assert.equal(packageJson.author,'kviron');assert.equal(packageJson.repository.url,'https://github.com/kviron/wallpaper-surface.git');for(const file of ['LICENSE','NOTICE'])assert.deepEqual(await readFile(join(extracted,file)),await readFile(resolve(here,'../../',file)));assert.equal(packageJson.scripts,undefined);assert.equal(packageJson.dependencies,undefined);
-  execFileSync(process.execPath,['--input-type=module','-e',"import {imageSurfaceFactory,createImageSurface} from '@wallpaper-surface/browser-webgl';if(imageSurfaceFactory.apiVersion!==1||imageSurfaceFactory.create!==createImageSurface)throw Error('wrong public export');"],{cwd:consumer,stdio:['ignore','pipe','pipe']});
+  execFileSync(process.execPath,['--input-type=module','-e',"import {imageSurfaceFactory,createImageSurface,videoSurfaceFactory,createVideoSurface} from '@wallpaper-surface/browser-webgl';if(imageSurfaceFactory.apiVersion!==1||imageSurfaceFactory.create!==createImageSurface||videoSurfaceFactory.apiVersion!==1||videoSurfaceFactory.create!==createVideoSurface)throw Error('wrong public export');"],{cwd:consumer,stdio:['ignore','pipe','pipe']});
   const profile=join(temp,'browser-profile');await mkdir(profile);
   let finish,reject;
   const result=new Promise((yes,no)=>{finish=yes;reject=no;});
@@ -63,7 +63,7 @@ test('private ESM tarball and standalone procedural browser example', {timeout:6
 
 test('root Git-entry ESM package exports the canonical browser implementation', {timeout:30000},async()=>{
  const root=resolve(here,'../..'),npmCli=await installedNpm(),temp=await mkdtemp(join(tmpdir(),'wallpaper-sdk-root-browser-'));
- const expected=['LICENSE','NOTICE','README.md','package.json','packages/browser-webgl/LICENSE','packages/browser-webgl/NOTICE','packages/browser-webgl/README.md','packages/browser-webgl/index.d.ts','packages/browser-webgl/index.mjs','packages/browser-webgl/renderer.mjs'];
+ const expected=['LICENSE','NOTICE','README.md','package.json','packages/browser-webgl/LICENSE','packages/browser-webgl/NOTICE','packages/browser-webgl/README.md','packages/browser-webgl/index.d.ts','packages/browser-webgl/index.mjs','packages/browser-webgl/renderer.mjs','packages/browser-webgl/video.mjs'];
  try {
   const npm=args=>execFileSync(process.execPath,[npmCli,...args],{cwd:root,encoding:'utf8',stdio:['ignore','pipe','pipe']});
   const tar=args=>execFileSync('tar',args,{cwd:temp,encoding:'utf8',stdio:['ignore','pipe','pipe']});
@@ -82,7 +82,7 @@ test('root Git-entry ESM package exports the canonical browser implementation', 
   assert.equal(manifest.private,true);assert.equal(manifest.license,'Apache-2.0');assert.equal(manifest.author,'kviron');assert.equal(manifest.repository.url,'https://github.com/kviron/wallpaper-surface.git');
   assert.equal(manifest.scripts,undefined);assert.equal(manifest.dependencies,undefined);
   assert.deepEqual(manifest.exports,{'./browser-webgl':{types:'./packages/browser-webgl/index.d.ts',import:'./packages/browser-webgl/index.mjs'}});
-  execFileSync(process.execPath,['--input-type=module','-e',"import {imageSurfaceFactory,createImageSurface} from '@wallpaper-surface/sdk/browser-webgl';if(imageSurfaceFactory.apiVersion!==1||imageSurfaceFactory.create!==createImageSurface)throw Error('wrong public export');"],{cwd:consumer,stdio:['ignore','pipe','pipe']});
+  execFileSync(process.execPath,['--input-type=module','-e',"import {imageSurfaceFactory,createImageSurface,videoSurfaceFactory,createVideoSurface} from '@wallpaper-surface/sdk/browser-webgl';if(imageSurfaceFactory.apiVersion!==1||imageSurfaceFactory.create!==createImageSurface||videoSurfaceFactory.apiVersion!==1||videoSurfaceFactory.create!==createVideoSurface)throw Error('wrong public export');"],{cwd:consumer,stdio:['ignore','pipe','pipe']});
   console.log(JSON.stringify({name:packed.name,version:packed.version,integrity,files:expected}));
  }finally{
   const resolved=await realpath(temp),base=await realpath(tmpdir());assert.equal(dirname(resolved),base);assert.ok(basename(resolved).startsWith('wallpaper-sdk-root-browser-'));

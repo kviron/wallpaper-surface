@@ -8,5 +8,5 @@
   "description": "Wallpaper Surface SDK browser entry points",
   "type": "module",
   "exports": {"./browser-webgl": {"types": "./packages/browser-webgl/index.d.ts", "import": "./packages/browser-webgl/index.mjs"}},
-  "files": ["LICENSE", "NOTICE", "README.md", "packages/browser-webgl/index.d.ts", "packages/browser-webgl/index.mjs", "packages/browser-webgl/renderer.mjs"]
+  "files": ["LICENSE", "NOTICE", "README.md", "packages/browser-webgl/index.d.ts", "packages/browser-webgl/index.mjs", "packages/browser-webgl/renderer.mjs", "packages/browser-webgl/video.mjs"]
 }

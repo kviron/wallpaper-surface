@@ -9,13 +9,13 @@ The kernel is an independent implementation; integrating any existing applicatio
 | CPU brightness, contrast, saturation | Implemented; synthetic golden tests and native-to-Canvas graded frame |
 | Native Windows renderer | Future host adapter. WebView2/WGC are possible routes; this prototype does not capture |
 | Native Linux renderer | Future adapter. Platform-specific surface production and sandbox/IPC must be designed and benchmarked. No native claims |
-| Browser | Reference 2D Canvas presenter and disposable native-to-browser synthetic lease tests; not production IPC or WASM |
-| Image/video/scene/web format decoders | Not included |
+| Browser | Reference 2D Canvas presenter, checked local raster and separate muted VP8 WebM snapshot WebGL2 adapters; isolated Chromium synthetic package tests, not production IPC or WASM |
+| Standalone image/video/scene/web format decoders | Not included; browser adapters use runtime native decoding of admitted local Blobs only |
 | Steam Workshop catalog/download/credentials | Deliberately separate, not included |
 
 Keep the Windows actor and native shared-buffer release acknowledgement semantics in an OS-specific adapter. Do not copy application window/IPC and auth state into this kernel.
 
-Native validation: Rust 1.100.1 x86-64 Windows and Linux (native ELF execution on Linux), 29 portable tests, Clippy, and synthetic crop/resize frame example. Windows Chromium validates synthetic exact opaque Canvas pixel readback, native lease acknowledgements, a once-graded frame, stale permits and context-failure handling. The available Linux QA machine lacks its actual Chromium binary, so Linux browser execution is not validated. These do not assert WGC/Wayland/X11/Workshop rendering support.
+Native validation: Rust 1.100.1 x86-64 Windows and Linux (native ELF execution on Linux), 29 portable tests, Clippy, and synthetic crop/resize frame example. Windows Chromium validates synthetic exact opaque Canvas pixel readback, native lease acknowledgements, a once-graded frame, stale permits and context-failure handling. The available Linux QA machine lacks its actual Chromium binary, so Linux browser execution is not validated. These do not assert WGC/Wayland/X11/Workshop rendering support. The exact public local-video snapshot package was qualified in a Windows Chromium browser fixture with explicit software GL and an original silent procedural clip. Exact public video adapter execution in native WebView2, Linux WebKitGTK and macOS WKWebView remains unqualified.
 
 Next milestones: (1) review and stabilize host surface protocol with additional tests, (2) build a separate neutral host-facing frame transport library/adapters and make cross-adapter behavioral parity tests, (3) attach the trusted Windows capture/renderer and verify WGC/fallback, GPU/CPU/frame budgets and process shutdown, (4) independent Linux renderer; choose Wayland/X11/isolated browser or offscreen renderer according to real tested functionality, (5) production embeddable host transport adapters, including a security boundary and buffer ownership, (6) optional catalog and explicit authorization in isolated app-specific integration. Only claim Wallpaper Engine compatibility for concrete supported project types verified on relevant hosts.
 
