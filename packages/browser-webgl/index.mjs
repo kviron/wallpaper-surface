@@ -1,4 +1,4 @@
-import {createBrowserRenderer,checkedDisplay} from "./renderer.mjs";
+import {createBrowserRenderer,checkedDisplay,checkedTransition} from "./renderer.mjs";
 const raster=new Set(["image/png","image/jpeg","image/webp"]);
 const positive=n=>Number.isSafeInteger(n)&&n>0;
 function checkedSource(source){
@@ -16,50 +16,96 @@ export function createImageSurface({canvas,source,dim,signal,onFrame,onError}){
  const selection=checkedSource(source);
  if(!Number.isFinite(dim)||dim<0||dim>1)throw new RangeError("Invalid image dim");
  if(!(canvas instanceof HTMLCanvasElement)||!(signal instanceof AbortSignal)||typeof onFrame!=="function"||typeof onError!=="function")throw new TypeError("Expected surface callbacks and owner signal");
- let disposed=false,visible=false,engine,latest,attempt=0,decoding=false,queued=false,presented=false,display;
+ let disposed=false,visible=false,engine,latest,attempt=0,decoding=false,presented=false,display;
+ // One latest unadmitted request, and at most one decoding/queued/admitted
+ // candidate. The renderer owns the admitted pair until its final frame.
+ let next={selection,transition:undefined},inFlight;
  const allowed=()=>!disposed&&visible&&!document.hidden&&latest!==undefined&&!signal.aborted;
+ const settle=(request,result)=>{if(request){const resolve=request.resolve;request.resolve=undefined;resolve?.(result);}};
+ const admitted=()=>{
+  const state=engine?.state(),g=inFlight?.generation;
+  return g!==undefined&&(state?.transition===g||state?.active===g);
+ };
  function dispose(){
   if(disposed)return;disposed=true;visible=false;attempt++;
+  settle(inFlight,"disposed");settle(next,"disposed");inFlight=next=undefined;
   document.removeEventListener("visibilitychange",visibilityChanged);signal.removeEventListener("abort",dispose);
   engine?.close();engine=undefined;
  }
- function fail(error){if(disposed)return;dispose();onError(error);}
- function pause(){attempt++;engine?.setVisible(false);if(!presented){queued=false;engine?.discardPending();}}
+ function fail(error){if(disposed)return;settle(inFlight,"failed");dispose();onError(error);}
+ function candidateFailed(request,error){
+  if(inFlight!==request)return;
+  settle(request,"failed");inFlight=undefined;
+  if(!presented){fail(error);return;}
+  if(next)pump();
+ }
+ function pause(){
+  engine?.setVisible(false);
+  if(inFlight&&!admitted()){
+   // A decode cannot be aborted; retire its ticket before releasing the
+   // queued bitmap, but keep the latest selection for a visible retry.
+   attempt++;engine?.discardPending();
+   if(next)settle(inFlight,"superseded");else next=inFlight;
+   inFlight=undefined;
+  }
+ }
  function visibilityChanged(){if(!allowed())pause();else pump();}
  function pump(){
   if(!allowed())return;
   try {
    if(!engine){
-    engine=createBrowserRenderer(canvas,{dim,onError:fail,onPresented:(surface)=>{
+    engine=createBrowserRenderer(canvas,{dim,onError:fail,onCandidateError:(generation,error)=>{
+     if(inFlight?.generation===generation)candidateFailed(inFlight,error);
+    },onPresented:(surface,info)=>{
      if(!allowed()||surface!==canvas||surface.width!==latest.width||surface.height!==latest.height)return;
-     queued=false;presented=true;onFrame({...latest});
+     // Mixed frames carry the outgoing generation. Only a final current-size
+     // frame for this request promotes it and resolves the readiness receipt.
+     if(inFlight?.generation===info.generation){
+      const completed=inFlight;inFlight=undefined;presented=true;settle(completed,"presented");
+     }
+     if(presented)onFrame({...latest});
+     if(next&&!inFlight)pump();
     }});
     if(display)engine.setDisplay(display);
-    engine.validateSourceSize(selection.width,selection.height);
     engine.resize(latest.width,latest.height);
    }
    engine.setVisible(true);
-   if(!presented&&!decoding&&!queued)void decode(engine,++attempt);
+   if(next&&!decoding&&!inFlight){
+    const request=next;next=undefined;inFlight=request;
+    void decode(engine,++attempt,request);
+   }
   }catch(error){fail(error);}
  }
- async function decode(owner,token){
+ async function decode(owner,token,request){
   decoding=true;let bitmap;
   try {
+   owner.validateSourceSize(request.selection.width,request.selection.height);
    if(typeof createImageBitmap!=="function")throw Error("ImageBitmap decode unavailable");
    // Browser decode is not abortable; retire the request before accepting its output.
-   bitmap=await createImageBitmap(selection.blob,{premultiplyAlpha:"none",colorSpaceConversion:"default"});
-   if(!allowed()||token!==attempt||owner!==engine)return;
-   if(bitmap.width!==selection.width||bitmap.height!==selection.height)throw Error("Checked raster dimensions changed");
-   queued=true;
-   const disposition=await owner.select(async()=>{const transferred=bitmap;bitmap=undefined;return {width:selection.width,height:selection.height,bitmap:transferred};});
-   if(disposition!=="accepted"&&token===attempt)queued=false;
-  }catch(error){if(allowed()&&token===attempt&&owner===engine)fail(error);}
+   bitmap=await createImageBitmap(request.selection.blob,{premultiplyAlpha:"none",colorSpaceConversion:"default"});
+   if(!allowed()||token!==attempt||owner!==engine||inFlight!==request)return;
+   if(bitmap.width!==request.selection.width||bitmap.height!==request.selection.height)throw Error("Checked raster dimensions changed");
+   const work=owner.select(async()=>{const transferred=bitmap;bitmap=undefined;return {width:request.selection.width,height:request.selection.height,bitmap:transferred};},request.transition);
+   request.generation=owner.state().generation;
+   const disposition=await work;
+   if(disposition!=="accepted"&&token===attempt&&inFlight===request)candidateFailed(request,Error("Image candidate was not accepted"));
+  }catch(error){if(allowed()&&token===attempt&&owner===engine&&inFlight===request)candidateFailed(request,error);}
   finally {
    bitmap?.close();decoding=false;
-   // Restart only if a retired pending decode finished while a newer visible
-   // owner generation is waiting. A current accepted upload waits for its RAF.
-   if(allowed()&&token!==attempt&&!presented)pump();
+   // At most one decode globally; superseded and hidden work cannot spin.
+   if(allowed()&&next&&!inFlight)pump();
   }
+ }
+ function setSource(source,options){
+  if(disposed)return Promise.resolve("disposed");
+  const selection=checkedSource(source),transition=checkedTransition(options);
+  let resolve;const receipt=new Promise(done=>{resolve=done;});
+  const request={selection,transition,resolve};
+  settle(next,"superseded");next=request;
+  if(inFlight&&!admitted()){
+   attempt++;engine?.discardPending();settle(inFlight,"superseded");inFlight=undefined;
+  }
+  pump();return receipt;
  }
  function setDisplay(options){
   if(disposed)return;
@@ -86,6 +132,6 @@ export function createImageSurface({canvas,source,dim,signal,onFrame,onError}){
  }
  if(signal.aborted)dispose();
  else {signal.addEventListener("abort",dispose,{once:true});document.addEventListener("visibilitychange",visibilityChanged);}
- return {resize,setDisplay,setVisible,dispose};
+ return {resize,setDisplay,setSource,setVisible,dispose};
 }
 export {createVideoSurface,videoSurfaceFactory} from './video.mjs';

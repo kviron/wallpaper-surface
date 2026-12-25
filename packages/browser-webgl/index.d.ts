@@ -10,7 +10,10 @@ export interface DisplayOptions {
  readonly blurRadius?:number;
 }
 export interface SurfaceInput {canvas:HTMLCanvasElement;source:Readonly<CheckedRaster>;dim:number;signal:AbortSignal;onFrame:(size:SurfaceSize)=>void;onError:(error?:unknown)=>void;}
-export interface ImageSurface {resize(size:SurfaceSize):void;setDisplay(options:DisplayOptions):void;setVisible(visible:boolean):void;dispose():void;}
+/** durationMs is a nonnegative safe integer; zero is a readiness cut. */
+export type ImageTransition = Readonly<{durationMs:number;easing:"linear"|"smoothstep"}>;
+export type ImageSourceReceipt = "presented"|"superseded"|"failed"|"disposed";
+export interface ImageSurface {resize(size:SurfaceSize):void;setDisplay(options:DisplayOptions):void;setSource(source:Readonly<CheckedRaster>,transition:ImageTransition):Promise<ImageSourceReceipt>;setVisible(visible:boolean):void;dispose():void;}
 export declare function createImageSurface(input:SurfaceInput):ImageSurface;
 export declare const imageSurfaceFactory:Readonly<{apiVersion:1;create:typeof createImageSurface}>;
 

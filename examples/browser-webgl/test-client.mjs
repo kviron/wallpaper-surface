@@ -152,6 +152,113 @@ async function wideFitProof(){
   port.resize({serial:1,width:w,height:h,dpr:1});port.setVisible(true);await wait(()=>proof||error);assert(!error,error);equal(proof.diagnosticSource,2577);return proof;
  }finally{abort.abort();port.dispose();canvas.remove();}
 }
+// Exact alpha-weighted straight RGBA8 transition, driven by actual packed
+// WebGL draw and the renderer's quantized incoming weight. Raw transparent RGB
+// must survive both endpoints. Goldens use the portable Rust mix_rgba formula.
+async function rawTransitionProof(){
+ const {createBrowserRenderer}=await import('/package/renderer.mjs');
+ const canvas=document.createElement('canvas');document.body.append(canvas);let samples=[],errors=[];
+ const a=[180,20,10,255,90,40,120,0,20,200,40,80,10,20,30,0],
+       b=[30,80,200,100,11,220,88,0,0,0,0,255,120,140,160,0];
+ // Native anchored placement differs for 2x2 vs 1x4 on one 3x4 target.
+ const fill=[5,7,9,0],fit=(pixels,sw,sh)=>{
+  const out=[];for(let y=0;y<4;y++)for(let x=0;x<3;x++)out.push(...(x<sw&&y<sh?pixels.slice((y*sw+x)*4,(y*sw+x+1)*4):fill));return out;
+ },from=fit(a,2,2),to=fit(b,1,4);
+ const mix=(p)=>{
+  if(p===0)return from;if(p===1000)return to;
+  const out=[];for(let i=0;i<from.length;i+=4){const wa=(1000-p)*from[i+3],wb=p*to[i+3],w=wa+wb;
+   for(let c=0;c<3;c++)out.push(w?Math.floor((wa*from[i+c]+wb*to[i+c]+Math.floor(w/2))/w):0);
+   out.push(Math.floor((w+500)/1000));
+  }return out;
+ };
+ const engine=createBrowserRenderer(canvas,{onError:e=>errors.push(String(e)),onPresented(c,frame){
+  const gl=c.getContext('webgl2'),pixels=new Uint8Array(48);gl.readPixels(0,0,3,4,gl.RGBA,gl.UNSIGNED_BYTE,pixels);
+  const bytes=[];for(let y=3;y>=0;y--)bytes.push(...pixels.subarray(y*12,(y+1)*12));
+  const p=frame.generation===2?1000:frame.incomingPermille??0;
+  equal(bytes,mix(p));samples.push(p);
+ }});
+ try{
+  engine.resize(3,4);engine.setDisplay({fit:{mode:'native',anchor:{horizontal:0,vertical:0},background:fill},grade:{brightness:0,contrast:1000,saturation:1000}});
+  await engine.select(async()=>({width:2,height:2,pixels:new Uint8Array(a)}));engine.setVisible(true);
+  await wait(()=>samples.length||errors.length);assert(!errors.length,errors[0]);equal(samples,[0]);
+  await engine.select(async()=>({width:1,height:4,pixels:new Uint8Array(b)}),{durationMs:300,easing:'smoothstep'});
+  await wait(()=>samples.at(-1)===1000&&engine.state().active===2&&engine.state().transition===null||errors.length);assert(!errors.length,errors[0]);
+  assert(samples.some(p=>p>0&&p<1000),'actual interior transition pixels');
+  equal(engine.state().active,2);equal(engine.state().transition,null);
+  return {mixExact:true,transparentEndpoints:true,interior:true,independentFit:true};
+ }finally{engine.close();canvas.remove();}
+}
+
+// Candidate-only blur failure must not submit an outgoing frame after its
+// synchronous error callback hides or closes the renderer.
+async function reentrantCandidateFailureProof(){
+ const {createBrowserRenderer}=await import('/package/renderer.mjs');
+ const canvas=document.createElement('canvas');document.body.append(canvas);let engine,mode='hide',failStorage=false,frames=[],candidateErrors=[],errors=[],screenDraws=0;
+ const glProto=WebGL2RenderingContext.prototype,original={storage:glProto.texStorage2D,draw:glProto.drawArrays};
+ glProto.texStorage2D=function(...args){if(this.canvas===canvas&&failStorage){failStorage=false;throw Error('fixture candidate blur allocation failed');}return original.storage.apply(this,args);};
+ glProto.drawArrays=function(...args){if(this.canvas===canvas&&!this.getParameter(this.FRAMEBUFFER_BINDING))screenDraws++;return original.draw.apply(this,args);};
+ engine=createBrowserRenderer(canvas,{onError:e=>errors.push(String(e)),onCandidateError(g,error){
+  candidateErrors.push({g,error:String(error)});if(mode==='hide')engine.setVisible(false);else engine.close();
+ },onPresented(c,frame){let p=new Uint8Array(4);c.getContext('webgl2').readPixels(0,0,1,1,0x1908,0x1401,p);frames.push({generation:frame.generation,pixel:[...p]});}});
+ const source=color=>({width:2,height:2,pixels:new Uint8Array([...color,...color,...color,...color])});
+ try{
+  engine.resize(2,2);engine.setDisplay({fit:{mode:'stretch',anchor:{horizontal:500,vertical:500},background:[0,0,0,0]},grade:{brightness:0,contrast:1000,saturation:1000},blurRadius:1});
+  await engine.select(async()=>source([180,35,20,255]));engine.setVisible(true);await wait(()=>frames.length||errors.length);assert(!errors.length,errors[0]);equal(screenDraws,1);
+  failStorage=true;await engine.select(async()=>source([30,80,200,255]),{durationMs:100,easing:'linear'});
+  await wait(()=>candidateErrors.length===1||errors.length);await nextFrames();assert(!errors.length,errors[0]);equal([screenDraws,frames.length],[1,1]);equal(engine.state().active,1);
+  engine.setVisible(true);await wait(()=>frames.length===2||errors.length);assert(!errors.length,errors[0]);equal(frames[1],{generation:1,pixel:[180,35,20,255]});equal(screenDraws,2);
+  mode='close';failStorage=true;await engine.select(async()=>source([10,220,30,255]),{durationMs:100,easing:'linear'});
+  await wait(()=>candidateErrors.length===2||errors.length);await nextFrames();assert(!errors.length,errors[0]);equal([screenDraws,frames.length],[2,2]);assert(engine.state().closed,'candidate callback closed owner');
+  return {hideInert:true,closedInert:true,retained:true};
+ }finally{engine.close();canvas.remove();glProto.texStorage2D=original.storage;glProto.drawArrays=original.draw;}
+}
+// Public checked-image setter: slow superseded decode is closed, no active
+// source replacement until a final matching draw, then coalesced latest request.
+async function publicTransitionProof(){
+ const canvas=document.createElement('canvas');document.body.append(canvas);const owner=new AbortController();
+ const make=async(id,color,width=4,height=3)=>{const c=document.createElement('canvas');c.width=width;c.height=height;const g=c.getContext('2d');g.fillStyle='rgb('+color.join(',')+')';g.fillRect(0,0,width,height);return {id,revision:1,mime:'image/png',width,height,blob:await new Promise(r=>c.toBlob(r,'image/png'))};};
+ const a=await make('a',[180,20,10]),b=await make('b',[10,200,30],5,2),c=await make('c',[30,80,200],3,6),d=await make('d',[210,140,20],2,5);
+ const colors={a:[180,20,10,255],c:[30,80,200,255],d:[210,140,20,255]};
+ const glProto=WebGL2RenderingContext.prototype,original={upload:glProto.texImage2D,drop:glProto.deleteTexture,make:glProto.createTexture,decode:globalThis.createImageBitmap};
+ const sourceTextures=new Set();let uploads=0,liveMax=0,retired=0,decoded=0,held,holdNext=false,failTexture=false,frames=[],errors=[];
+ glProto.texImage2D=function(...args){if(this.canvas===canvas){uploads++;sourceTextures.add(this.getParameter(this.TEXTURE_BINDING_2D));liveMax=Math.max(liveMax,sourceTextures.size);}return original.upload.apply(this,args);};
+ glProto.deleteTexture=function(texture){if(this.canvas===canvas&&sourceTextures.delete(texture))retired++;return original.drop.call(this,texture);};
+ glProto.createTexture=function(){if(this.canvas===canvas&&failTexture){failTexture=false;return null;}return original.make.call(this);};
+ globalThis.createImageBitmap=async(...args)=>{const bitmap=await original.decode(...args);decoded++;if(holdNext){holdNext=false;return new Promise(resolve=>{held={bitmap,release:()=>resolve(bitmap)};});}return bitmap;};
+ const port=createImageSurface({canvas,source:a,dim:0,signal:owner.signal,onFrame(size){
+  const gl=canvas.getContext('webgl2'),p=new Uint8Array(4);gl.readPixels(Math.floor(size.width/2),Math.floor(size.height/2),1,1,gl.RGBA,gl.UNSIGNED_BYTE,p);frames.push({size,pixel:[...p]});
+ },onError:e=>errors.push(String(e))});
+ const options=(durationMs,easing='linear')=>({durationMs,easing}),last=()=>frames.at(-1)?.pixel,delay=ms=>new Promise(r=>setTimeout(r,ms));
+ const display=(radius=0)=>({fit:{mode:'stretch',anchor:{horizontal:500,vertical:500},background:[0,0,0,0]},grade:{brightness:0,contrast:1000,saturation:1000},blurRadius:radius});
+ const same=(x,y)=>JSON.stringify(x)===JSON.stringify(y);
+ try{
+  port.setDisplay(display());port.resize({serial:1,width:12,height:10,dpr:1});port.setVisible(true);
+  await wait(()=>frames.length||errors.length);assert(!errors.length,errors[0]);equal(last(),colors.a);
+  holdNext=true;const superseded=port.setSource(b,options(500));await wait(()=>held||errors.length);equal(uploads,1);equal(last(),colors.a);
+  const cut=port.setSource(c,options(0));equal(await superseded,'superseded');const stale=held.bitmap;held.release();held=undefined;
+  equal(await cut,'presented');assert(stale.width===0&&stale.height===0,'superseded decoded bitmap closed');equal(last(),colors.c);equal(uploads,2);
+  let dDone=false;const fade=port.setSource(d,options(1200,'smoothstep'));fade.then(()=>{dDone=true;});
+  await wait(()=>uploads===3&&last()&&!same(last(),colors.c)&&!same(last(),colors.d)||errors.length);
+  assert(!errors.length,errors[0]);assert(!dDone,'fade not ready before final actual frame');
+  // Requests during admitted pair never decode a third source. Keep latest.
+  const middle=port.setSource(b,options(500)),latest=port.setSource(a,options(0));equal(await middle,'superseded');
+  const before=uploads,decodeBefore=decoded;
+  port.setDisplay(display(1));port.resize({serial:2,width:14,height:9,dpr:1});
+  await wait(()=>frames.at(-1).size.serial===2||errors.length);assert(!errors.length,errors[0]);equal([uploads,decoded],[before,decodeBefore]);
+  port.setVisible(false);const hidden=frames.length;await delay(1250);
+  equal(frames.length,hidden);equal([uploads,decoded],[before,decodeBefore]);assert(!dDone,'hidden elapsed time does not complete fade');
+  port.setVisible(true);await wait(()=>frames.length>hidden||errors.length);assert(!errors.length,errors[0]);
+  assert(!dDone,'resume does not jump to completed fade');
+  equal(await fade,'presented');equal(await latest,'presented');equal(last(),colors.a);equal([uploads,decoded],[4,5]);
+  // Invalid decode/shape and failed candidate allocation keep old source.
+  equal(await port.setSource({...b,width:b.width+1},options(100)),'failed');equal(last(),colors.a);equal(uploads,4);assert(!errors.length,'candidate failure must not terminate good owner');
+  failTexture=true;equal(await port.setSource(b,options(100)),'failed');await nextFrames();equal(last(),colors.a);equal(uploads,4);assert(!errors.length,'candidate allocation failure keeps old owner');
+  holdNext=true;const abandoned=port.setSource(b,options(100));await wait(()=>held||errors.length);const late=held.bitmap;
+  owner.abort();equal(await abandoned,'disposed');held.release();held=undefined;await wait(()=>late.width===0&&late.height===0);
+  equal(await port.setSource(c,options(0)),'disposed');equal(uploads,4);equal(sourceTextures.size,0);equal(retired,4);equal(liveMax,2);
+  return {supersededClosed:true,latestCoalesced:true,hiddenFreeze:true,candidateFailureRetained:true,disposedLateClosed:true,maxSourceTextures:liveMax,uploads,retired};
+ }finally{owner.abort();port.dispose();held?.release();canvas.remove();glProto.texImage2D=original.upload;glProto.deleteTexture=original.drop;glProto.createTexture=original.make;globalThis.createImageBitmap=original.decode;}
+}
 try {
  demo.pause();await demo.replace();await nextFrames();equal(decodeCount,0);equal(frames.length,0);equal(status(),'paused');
  demo.resume();await wait(()=>status()==='live');equal(decodeCount,1);equal(last().pixel,[135,26,15,255]);assert(demo.fallback.hidden,'live frame reveals surface');
@@ -162,7 +269,7 @@ try {
  demo.dispose();const disposed=frames.length;await nextFrames();equal(frames.length,disposed);equal(status(),'disposed fallback');assert(!demo.stage.querySelector('canvas'),'disposed canvas detached');
  await demo.replace({invalid:true});await wait(()=>status()==='error fallback');equal(frames.length,disposed);assert(!demo.stage.querySelector('canvas'),'failed canvas detached');equal(decodeCount,3);
  demo.destroy();
- const legacyDecodeCount=decodeCount,display=await displayProof(),wideFit=await wideFitProof(),blur=await blurProof(),largeBlur=await largeBlurProof(),reentrantBlur=await reentrantBlurProof();
+ const legacyDecodeCount=decodeCount,display=await displayProof(),wideFit=await wideFitProof(),blur=await blurProof(),largeBlur=await largeBlurProof(),reentrantBlur=await reentrantBlurProof(),rawTransition=await rawTransitionProof(),reentrantCandidate=await reentrantCandidateFailureProof(),imageTransition=await publicTransitionProof();
  globalThis.createImageBitmap=decode;
- await fetch('/result',{method:'POST',body:JSON.stringify({passed:true,decodeCount:legacyDecodeCount,display,wideFit,blur,largeBlur,reentrantBlur,frames,final:'error fallback',notes:'synthetic procedural PNG, logical browser frames only'})});
+ await fetch('/result',{method:'POST',body:JSON.stringify({passed:true,decodeCount:legacyDecodeCount,display,wideFit,blur,largeBlur,reentrantBlur,rawTransition,reentrantCandidate,imageTransition,frames,final:'error fallback',notes:'synthetic procedural PNG, logical browser frames only'})});
 }catch(error){demo.destroy();await fetch('/result',{method:'POST',body:JSON.stringify({passed:false,error:String(error)})});}

@@ -15,6 +15,33 @@ export function checkedDisplay(options){
   grade:Object.freeze({brightness,contrast,saturation}),blurRadius});
 }
 const sameDisplay=(a,b)=>a!==undefined&&JSON.stringify(a)===JSON.stringify(b);
+export function checkedTransition(value){
+ const keys=value&&typeof value==="object"&&!Array.isArray(value)?Object.keys(value):[];
+ if(keys.length!==2||!keys.includes("durationMs")||!keys.includes("easing")||
+    !Number.isSafeInteger(value.durationMs)||value.durationMs<0||!["linear","smoothstep"].includes(value.easing))
+  throw new RangeError("Invalid image transition options");
+ return Object.freeze({durationMs:value.durationMs,easing:value.easing});
+}
+// Visible elapsed time only; q mirrors Rust Crossfade's integer millionths.
+// The browser clock's own precision is the source of elapsed time.
+export function createTransitionClock(options){
+ const {durationMs,easing}=checkedTransition(options);
+ let elapsed=0,since;
+ const valid=n=>Number.isFinite(n)&&n>=0;
+ return {
+  resume(now){if(since===undefined&&valid(now))since=now;},
+  pause(now){if(since!==undefined&&valid(now)){elapsed+=Math.max(0,now-since);since=undefined;}},
+  at(now){
+   const dt=elapsed+(since!==undefined&&valid(now)?Math.max(0,now-since):0);
+   if(dt>=durationMs)return {weight:1000,complete:true};
+   if(durationMs===0)return {weight:1000,complete:true};
+   const q=BigInt(Math.floor(dt*1000))*1000000n/(BigInt(durationMs)*1000n);
+   const p=easing==="linear"?(q+500n)/1000n:
+    (q*q*(3000000n-2n*q)+500000000000000n)/1000000000000000n;
+   return {weight:Math.min(1000,Number(p)),complete:false};
+  }
+ };
+}
 const words=n=>[Number(n&0xffffffffn),Number(n>>32n)];
 const gcd=(a,b)=>{while(b!==0n){const rest=a%b;a=b;b=rest;}return a;};
 // Compute exact visible target spans and the rational source coordinate at
@@ -45,7 +72,7 @@ function fitPlan(sw,sh,tw,th,fit){
 /** Original browser-owned WebGL2 renderer, one texture upload per accepted source.
  * Internal engine. The public factory handles checked raster decode/lifecycle.
  * Event hooks communicate resource lifecycle only, not diagnostics or timings. */
-export function createBrowserRenderer(canvas,{onPresented=()=>{},onError=()=>{},onResource=()=>{},dim=0}={}){
+export function createBrowserRenderer(canvas,{onPresented=()=>{},onError=()=>{},onResource=()=>{},onCandidateError=()=>{},dim=0}={}){
  if(!Number.isFinite(dim)||dim<0||dim>1)throw new RangeError("Invalid image dim");
  const gl=canvas.getContext("webgl2",{alpha:true,premultipliedAlpha:false,antialias:false,preserveDrawingBuffer:false});
  if(!gl)throw Error("WebGL2 unavailable");
@@ -77,6 +104,13 @@ export function createBrowserRenderer(canvas,{onPresented=()=>{},onError=()=>{},
  uniform uvec4 wholeParts,firstParts,stepParts,divisorParts;
  uniform vec4 fillColor;
  uniform vec3 grade;
+ uniform sampler2D frameNext;
+ uniform vec2 cropNext;
+ uniform float gainNext;
+ uniform ivec4 spansNext;
+ uniform bvec2 fastAxisNext;
+ uniform uvec4 wholePartsNext,firstPartsNext,stepPartsNext,divisorPartsNext;
+ uniform uint mixWeight;
  in vec2 uv;out vec4 color;
  // Exact unsigned 32x32 -> 64 using 16-bit limbs (no extension dependency).
  uvec2 mul32(uint a,uint b){
@@ -116,22 +150,32 @@ export function createBrowserRenderer(canvas,{onPresented=()=>{},onError=()=>{},
    }
    return int(whole.x+i*whole.y+q);
  }
- void main(){
-   if(!displayEnabled){vec4 c=texture(frame,(uv-0.5)*crop+0.5);color=vec4(c.rgb*gain,c.a);return;}
+ vec4 layer(sampler2D image,vec2 layerCrop,float layerGain,ivec4 span,bvec2 fast,uvec4 whole,uvec4 first,uvec4 step,uvec4 divisor){
+   if(!displayEnabled){vec4 c=texture(image,(uv-0.5)*layerCrop+0.5);return vec4(c.rgb*layerGain,c.a);}
    ivec2 p=ivec2(int(gl_FragCoord.x),targetHeight-1-int(gl_FragCoord.y));
    vec4 c=fillColor;
-   if(p.x>=spans.x&&p.x<spans.y&&p.y>=spans.z&&p.y<spans.w){
-     int x=sourceIndex(p.x,spans.x,wholeParts.xy,firstParts.xy,stepParts.xy,divisorParts.xy,fastAxis.x);
-     int y=sourceIndex(p.y,spans.z,wholeParts.zw,firstParts.zw,stepParts.zw,divisorParts.zw,fastAxis.y);
-     c=texelFetch(frame,ivec2(x,y),0);
+   if(p.x>=span.x&&p.x<span.y&&p.y>=span.z&&p.y<span.w){
+     int x=sourceIndex(p.x,span.x,whole.xy,first.xy,step.xy,divisor.xy,fast.x);
+     int y=sourceIndex(p.y,span.z,whole.zw,first.zw,step.zw,divisor.zw,fast.y);
+     c=texelFetch(image,ivec2(x,y),0);
    }
-   if(all(equal(grade,vec3(0.0,1.0,1.0)))){color=c;return;}
+   if(all(equal(grade,vec3(0.0,1.0,1.0))))return c;
    vec3 rgb=floor(c.rgb*255.0+0.5);
    float luma=floor((dot(rgb,vec3(54.0,183.0,19.0))+128.0)/256.0);
    vec3 saturated=vec3(luma)+(rgb-luma)*grade.z;
    vec3 contrasted=vec3(127.5)+(saturated-127.5)*grade.y;
    vec3 bright=contrasted*(1.0-abs(grade.x))+255.0*max(grade.x,0.0);
-   color=vec4(floor(clamp(bright,0.0,255.0)+0.5)/255.0,c.a);
+   return vec4(floor(clamp(bright,0.0,255.0)+0.5)/255.0,c.a);
+ }
+ void main(){
+   vec4 a=layer(frame,crop,gain,spans,fastAxis,wholeParts,firstParts,stepParts,divisorParts);
+   if(mixWeight==0u){color=a;return;}
+   vec4 b=layer(frameNext,cropNext,gainNext,spansNext,fastAxisNext,wholePartsNext,firstPartsNext,stepPartsNext,divisorPartsNext);
+   if(mixWeight==1000u){color=b;return;}
+   uvec4 ai=uvec4(floor(a*255.0+0.5)),bi=uvec4(floor(b*255.0+0.5));
+   uint wa=(1000u-mixWeight)*ai.a,wb=mixWeight*bi.a,w=wa+wb;
+   uvec3 rgb=w==0u?uvec3(0u):(wa*ai.rgb+wb*bi.rgb+uvec3(w/2u))/w;
+   color=vec4(uvec4(rgb,(w+500u)/1000u))/255.0;
  }
  `);
   program=gl.createProgram();if(!program)throw Error("Program allocation failed");
@@ -142,20 +186,21 @@ export function createBrowserRenderer(canvas,{onPresented=()=>{},onError=()=>{},
   if(vao)gl.deleteVertexArray(vao);if(tex)gl.deleteTexture(tex);if(program)gl.deleteProgram(program);throw error;
  } finally {if(vs)gl.deleteShader(vs);if(fs)gl.deleteShader(fs);}
  const crop=gl.getUniformLocation(program,"crop"), gain=gl.getUniformLocation(program,"gain");
- const uniforms=Object.fromEntries(['displayEnabled','targetHeight','spans','fastAxis','wholeParts','firstParts','stepParts','divisorParts','fillColor','grade'].map(name=>[name,gl.getUniformLocation(program,name)]));
+ const uniforms=Object.fromEntries(['displayEnabled','targetHeight','spans','fastAxis','wholeParts','firstParts','stepParts','divisorParts','fillColor','grade','mixWeight'].map(name=>[name,gl.getUniformLocation(program,name)]));
+ const nextUniforms=Object.fromEntries(['crop','gain','spans','fastAxis','wholeParts','firstParts','stepParts','divisorParts'].map(name=>[name,gl.getUniformLocation(program,name+'Next')]));
  gl.useProgram(program);gl.bindVertexArray(vao);gl.activeTexture(gl.TEXTURE0);gl.bindTexture(gl.TEXTURE_2D,tex);
- gl.uniform1i(gl.getUniformLocation(program,"frame"),0);
+ gl.uniform1i(gl.getUniformLocation(program,"frame"),0);gl.uniform1i(gl.getUniformLocation(program,"frameNext"),1);
  gl.texParameteri(gl.TEXTURE_2D,gl.TEXTURE_MIN_FILTER,gl.NEAREST);gl.texParameteri(gl.TEXTURE_2D,gl.TEXTURE_MAG_FILTER,gl.NEAREST);
  gl.texParameteri(gl.TEXTURE_2D,gl.TEXTURE_WRAP_S,gl.CLAMP_TO_EDGE);gl.texParameteri(gl.TEXTURE_2D,gl.TEXTURE_WRAP_T,gl.CLAMP_TO_EDGE);
  const max=gl.getParameter(gl.MAX_TEXTURE_SIZE), viewport=gl.getParameter(gl.MAX_VIEWPORT_DIMS);
  let closed=false,visible=false,generation=0,active=null,pending=null,raf=null,w=canvas.width,h=canvas.height,dirty=true,display,plan,key,appliedDisplay,appliedGeometry;
- let blur,blurResult;
+ let blur,blurResult,fade;
  const resource=event=>onResource(event);
  const enabled=()=>!closed&&visible&&!document.hidden;
  const closeBitmap=source=>source?.bitmap?.close();
  const clearPending=()=>{const old=pending;pending=null;closeBitmap(old);};
  const cancel=()=>{if(raf!==null){cancelAnimationFrame(raf);raf=null;}};
- const schedule=()=>{if(enabled()&&raf===null&&(pending||(active&&(active.animate||dirty))))raf=requestAnimationFrame(draw);};
+ const schedule=()=>{if(enabled()&&raf===null&&(pending||fade||(active&&(active.animate||dirty))))raf=requestAnimationFrame(draw);};
  function fault(error){if(closed)return;close();onError(error);}
  // Direct video is an internal SDK-owned descriptor, never a public source.
  // The URL and owner predicates bind a mutable TexImageSource to the exact
@@ -166,6 +211,50 @@ export function createBrowserRenderer(canvas,{onPresented=()=>{},onError=()=>{},
      typeof d.ownerCurrent!=="function"||typeof d.frameCurrent!=="function"||!d.ownerCurrent()||
      v.src!==d.url||v.currentSrc!==d.url||v.srcObject!==null||v.videoWidth!==src.width||v.videoHeight!==src.height||!v.muted||v.volume!==0)
     throw Error("Direct video source identity changed");
+ }
+ function releaseFade(candidate){
+  candidate?.blur?.dispose();if(candidate?.texture&&!gl.isContextLost())gl.deleteTexture(candidate.texture);
+ }
+ function candidateFailure(candidate,error){
+  if(gl.isContextLost())throw error;
+  if(fade===candidate)fade=undefined;
+  releaseFade(candidate);
+  // Candidate allocation/upload/blur can leave a WebGL error flag. This
+  // isolated transaction owns those flags; restore the outgoing texture
+  // without misclassifying the failed candidate as an outgoing draw fault.
+  while(!gl.isContextLost()&&gl.getError()!==gl.NO_ERROR){}
+  if(gl.isContextLost())throw error;
+  dirty=true;onCandidateError(candidate.generation,error);
+ }
+ function admitFade(src){
+  let candidate={width:src.width,height:src.height,generation:src.generation,animate:false,clock:createTransitionClock(src.transition)};
+  try{
+   candidate.texture=gl.createTexture();if(!candidate.texture)throw Error("Transition texture allocation failed");
+   gl.activeTexture(gl.TEXTURE0);gl.bindTexture(gl.TEXTURE_2D,candidate.texture);
+   gl.texParameteri(gl.TEXTURE_2D,gl.TEXTURE_MIN_FILTER,gl.NEAREST);gl.texParameteri(gl.TEXTURE_2D,gl.TEXTURE_MAG_FILTER,gl.NEAREST);
+   gl.texParameteri(gl.TEXTURE_2D,gl.TEXTURE_WRAP_S,gl.CLAMP_TO_EDGE);gl.texParameteri(gl.TEXTURE_2D,gl.TEXTURE_WRAP_T,gl.CLAMP_TO_EDGE);
+   if(src.bitmap)gl.texImage2D(gl.TEXTURE_2D,0,gl.RGBA8,gl.RGBA,gl.UNSIGNED_BYTE,src.bitmap);
+   else gl.texImage2D(gl.TEXTURE_2D,0,gl.RGBA8,src.width,src.height,0,gl.RGBA,gl.UNSIGNED_BYTE,src.pixels);
+   if(gl.getError()!==gl.NO_ERROR)throw Error("Transition texture upload failed");
+   resource({type:"uploaded",generation:src.generation,bytes:src.width*src.height*4});
+   if(!enabled()||src.generation!==generation){releaseFade(candidate);return;}
+   fade=candidate;dirty=true;
+  }catch(error){candidateFailure(candidate,error);}
+ }
+ function fadeInput(candidate,radius){
+  if(radius===0){candidate.blur?.dispose();candidate.blur=undefined;candidate.blurResult=undefined;return candidate.texture;}
+  if(!candidate.blurResult||candidate.blurResult.radius!==radius){
+   candidate.blur??=createSourceBlur(gl,vao);
+   candidate.blurResult={radius,texture:candidate.blur.apply(candidate.texture,candidate.width,candidate.height,radius)};
+  }
+  return candidate.blurResult.texture;
+ }
+ function promoteFade(candidate){
+  blur?.dispose();if(!gl.isContextLost())gl.deleteTexture(tex);
+  tex=candidate.texture;blur=candidate.blur;
+  blurResult=candidate.blurResult&&{...candidate.blurResult,generation:candidate.generation};
+  active={width:candidate.width,height:candidate.height,generation:candidate.generation,animate:false};
+  fade=undefined;plan=undefined;key=undefined;appliedDisplay=undefined;appliedGeometry=undefined;dirty=true;
  }
  function directReady(src){
   directIdentity(src);
@@ -186,6 +275,8 @@ export function createBrowserRenderer(canvas,{onPresented=()=>{},onError=()=>{},
       // before the GL call. Never bind or submit a stale source.
       if(!enabled()||src.generation!==generation)return;
       if(src.directVideo){if(!src.directVideo.frameCurrent())return;directReady(src);}
+      if(src.transition&&active){admitFade(src);}
+      else {
       gl.activeTexture(gl.TEXTURE0);gl.bindTexture(gl.TEXTURE_2D,tex);
       if(src.directVideo){
        gl.texImage2D(gl.TEXTURE_2D,0,gl.RGBA8,gl.RGBA,gl.UNSIGNED_BYTE,src.directVideo.video);
@@ -199,13 +290,27 @@ export function createBrowserRenderer(canvas,{onPresented=()=>{},onError=()=>{},
       // generation. The original texture has already changed, so a retired
       // upload cannot be treated as the previously presentable active frame.
       if(active?.generation===src.generation&&src.generation!==generation){active=null;blurResult=undefined;dirty=false;}
+      }
      }
     }finally{closeBitmap(src);}
    }
    if(!enabled())return;
-   if(active&&(active.animate||dirty)){
+   if(active&&(active.animate||dirty||fade)){
     if(active.directVideo)directIdentity(active);
-    const radius=display?.blurRadius??0;
+    let radius=display?.blurRadius??0;
+    let incomingTexture,weight=0;
+    if(fade){
+     const candidate=fade;
+     try{
+      incomingTexture=fadeInput(candidate,radius);
+      const now=performance.now();candidate.clock.resume(now);
+      const progress=candidate.clock.at(now);weight=progress.weight;
+      if(progress.complete){promoteFade(candidate);incomingTexture=undefined;weight=0;}
+     }catch(error){candidateFailure(candidate,error);incomingTexture=undefined;weight=0;}
+    }
+    // Candidate failure callback can synchronously hide or retire the owner.
+    if(!enabled()||!active)return;
+    radius=display?.blurRadius??0;
     let inputTexture=tex;
     if(radius!==0){
      if(!blurResult||blurResult.generation!==active.generation||blurResult.radius!==radius){
@@ -237,10 +342,32 @@ export function createBrowserRenderer(canvas,{onPresented=()=>{},onError=()=>{},
      gl.uniform2f(crop,Math.min(1,ratio),Math.min(1,1/ratio));
      gl.uniform1f(gain,(1-dim)*(active.animate?0.9+0.1*Math.sin(ts/500):1));
     }
-    gl.drawArrays(gl.TRIANGLES,0,3);
+    gl.activeTexture(gl.TEXTURE1);gl.bindTexture(gl.TEXTURE_2D,incomingTexture??inputTexture);gl.activeTexture(gl.TEXTURE0);
+    gl.uniform1ui(uniforms.mixWeight,weight);
+    if(fade){
+     if(display){
+      const nextKey=JSON.stringify([fade.width,fade.height,w,h,display.fit]);
+      if(nextKey!==fade.key){fade.plan=fitPlan(fade.width,fade.height,w,h,display.fit);fade.key=nextKey;
+       const [x,y]=fade.plan;
+       gl.uniform4iv(nextUniforms.spans,[...x.span,...y.span]);
+       gl.uniform2i(nextUniforms.fastAxis,x.fast?1:0,y.fast?1:0);
+       for(const [name,field] of [['wholeParts','whole'],['firstParts','first'],['stepParts','step'],['divisorParts','divisor']])gl.uniform4uiv(nextUniforms[name],[...x[field],...y[field]]);
+      }
+     }else{
+      const ratio=(w/h)/(fade.width/fade.height);
+      gl.uniform2f(nextUniforms.crop,Math.min(1,ratio),Math.min(1,1/ratio));
+      gl.uniform1f(nextUniforms.gain,1-dim);
+     }
+    }
+    // Prevent framebuffer dithering from perturbing exact integer mixed
+    // RGBA8 bytes. The legacy single-source path retains its GL state.
+    const dither=!!fade&&gl.isEnabled(gl.DITHER);
+    if(dither)gl.disable(gl.DITHER);
+    try{gl.drawArrays(gl.TRIANGLES,0,3);}
+    finally{if(dither&&!gl.isContextLost())gl.enable(gl.DITHER);}
     if(gl.isContextLost()||gl.getError()!==gl.NO_ERROR)throw Error("WebGL presentation failed");
     dirty=false;
-    onPresented(canvas,{generation:active.generation,timestamp:ts});
+    onPresented(canvas,{generation:active.generation,timestamp:ts,...(fade?{incomingPermille:weight,incomingGeneration:fade.generation}:{})});
    }
    schedule();
   }catch(error){fault(error);}
@@ -249,8 +376,10 @@ export function createBrowserRenderer(canvas,{onPresented=()=>{},onError=()=>{},
   if(!Number.isSafeInteger(x)||!Number.isSafeInteger(y)||x<1||y<1||x>limitX||y>limitY)throw RangeError("Invalid browser surface dimensions");
  }
  function validateSourceSize(x,y){checkSize(x,y,max,max);}
- async function select(load){
+ async function select(load,transition){
   if(closed)return "closed";
+  if(fade)return "busy";
+  if(transition!==undefined)transition=checkedTransition(transition);
   const g=++generation;clearPending();
   let source;
   try{source=await load();}catch(e){if(closed)return "closed";if(g!==generation){resource({type:"stale"});return "stale";}throw e;}
@@ -259,28 +388,31 @@ export function createBrowserRenderer(canvas,{onPresented=()=>{},onError=()=>{},
   try {
    const {width,height,pixels,bitmap,directVideo,animate=false}=source;validateSourceSize(width,height);
    if(directVideo!==undefined){
-    if(bitmap!==undefined||pixels!==undefined||animate)throw Error("Invalid direct video source");
+    if(transition!==undefined||bitmap!==undefined||pixels!==undefined||animate)throw Error("Invalid direct video source");
     directReady(source);
    }
    else if(bitmap){if(!(bitmap instanceof ImageBitmap)||bitmap.width!==width||bitmap.height!==height||pixels!==undefined)throw RangeError("Invalid decoded image");}
    else if(!(pixels instanceof Uint8Array)||pixels.byteLength!==width*height*4)throw RangeError("Invalid RGBA8 source");
    // Transfer decoded bitmap ownership or copy caller-held mutable byte storage.
-   pending={width,height,bitmap,directVideo,pixels:bitmap||directVideo?undefined:new Uint8Array(pixels),animate:Boolean(animate),generation:g};
+   pending={width,height,bitmap,directVideo,pixels:bitmap||directVideo?undefined:new Uint8Array(pixels),animate:Boolean(animate),generation:g,transition};
   }catch(error){closeBitmap(source);throw error;}
   schedule();return "accepted";
  }
  function setDisplay(options){if(closed)return;const next=checkedDisplay(options);if(sameDisplay(display,next))return;display=next;dirty=true;schedule();}
  function resize(width,height){if(closed)return;checkSize(width,height,viewport[0],viewport[1]);w=width;h=height;dirty=true;schedule();}
- function setVisible(value){if(closed)return;visible=Boolean(value);if(!enabled())cancel();else{dirty=true;schedule();}}
- function visibility(){if(!enabled())cancel();else{dirty=true;schedule();}}
+ function visibility(){
+  if(!enabled()){fade?.clock.pause(performance.now());cancel();}
+  else{fade?.clock.resume(performance.now());dirty=true;schedule();}
+ }
+ function setVisible(value){if(closed)return;visible=Boolean(value);visibility();}
  function discardPending(){if(closed)return;generation++;clearPending();}
  function contextLost(){fault(Error("WebGL context lost"));}
  function close(){
   if(closed)return;closed=true;cancel();clearPending();active=null;
   document.removeEventListener("visibilitychange",visibility);canvas.removeEventListener("webglcontextlost",contextLost);
-  blur?.dispose();blur=undefined;blurResult=undefined;
+  blur?.dispose();blur=undefined;blurResult=undefined;releaseFade(fade);fade=undefined;
   if(!gl.isContextLost()){gl.deleteTexture(tex);gl.deleteVertexArray(vao);gl.deleteProgram(program);gl.clearColor(0,0,0,0);gl.clear(gl.COLOR_BUFFER_BIT);}
  }
  canvas.addEventListener("webglcontextlost",contextLost);document.addEventListener("visibilitychange",visibility);
- return {select,resize,setDisplay,setVisible,discardPending,validateSourceSize,close,state:()=>({closed,generation,active:active?.generation??null,rafPending:raf!==null})};
+ return {select,resize,setDisplay,setVisible,discardPending,validateSourceSize,close,state:()=>({closed,generation,active:active?.generation??null,transition:fade?.generation??null,rafPending:raf!==null})};
 }
