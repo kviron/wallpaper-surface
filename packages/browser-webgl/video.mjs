@@ -14,14 +14,35 @@ function checkedSize(size){
  const {serial,width,height,dpr}=size;return {serial,width,height,dpr};
 }
 
+function checkedPlayback(value){
+ const keys=value&&typeof value==="object"&&!Array.isArray(value)?Object.keys(value):[];
+ if(value?.mode==="source"&&keys.length===1&&keys[0]==="mode")return Object.freeze({mode:"source"});
+ if(value?.mode==="atMost"&&keys.length===2&&keys.includes("mode")&&keys.includes("fps")&&positive(value.fps)&&value.fps<=4294967295)
+  return Object.freeze({mode:"atMost",fps:value.fps});
+ throw new TypeError("Invalid video presentation rate");
+}
+
+// Internal pure policy; time means monotonic browser milliseconds. Only a
+// successful fresh submission moves the witness, never a skipped candidate,
+// retained redraw, hidden interval or change of rate.
+export function createPresentationPacer(initial={mode:"source"}){
+ let rate=checkedPlayback(initial),last;
+ const valid=now=>Number.isFinite(now)&&now>=0&&(last===undefined||now>=last);
+ return {
+  setRate(value){const next=checkedPlayback(value);if(rate.mode===next.mode&&rate.fps===next.fps)return false;rate=next;return true;},
+  eligible(now){return valid(now)&&(last===undefined||rate.mode==="source"||(now-last)*rate.fps>=1000);},
+  presented(now){if(!valid(now))throw new RangeError("Invalid monotonic video presentation time");last=now;}
+ };
+}
+
 export const videoSurfaceFactory=Object.freeze({apiVersion:1,create:createVideoSurface});
 
 /** A checked local video, muted, looping, native frame-paced snapshot/direct texture adapter.
  * The host owns admission of the immutable Blob. Neither MIME nor an EBML
  * prefix attests a complete container, codec, or track inventory.
  * No object URL, video element, metadata fetch or GL until visible and sized. */
-export function createVideoSurface({canvas,source,dim,signal,onFrame,onError,mode="snapshot"}){
- const selection=checkedVideo(source);
+export function createVideoSurface({canvas,source,dim,signal,onFrame,onError,mode="snapshot",playback}){
+ const selection=checkedVideo(source),pacer=createPresentationPacer(playback);
  if(mode!=="snapshot"&&mode!=="direct")throw new TypeError("Expected snapshot or direct video mode");
  if(!Number.isFinite(dim)||dim<0||dim>1)throw new RangeError("Invalid video dim");
  if(!(canvas instanceof HTMLCanvasElement)||!(signal instanceof AbortSignal)||typeof onFrame!=="function"||typeof onError!=="function")throw new TypeError("Expected surface callbacks and owner signal");
@@ -100,7 +121,9 @@ export function createVideoSurface({canvas,source,dim,signal,onFrame,onError,mod
    try{
     verifyIdentity(media);
     const item=queued;
-    if(item&&item.generation===info.generation&&item.epoch===epoch){queued=null;freshEpoch=epoch;}
+    if(item&&item.generation===info.generation&&item.epoch===epoch){
+     queued=null;freshEpoch=epoch;pacer.presented(performance.now());
+    }
     // A renderer redraw of a retained pre-hide texture must not authorize
     // presentation until a new current-epoch snapshot actually uploads.
     if(freshEpoch===epoch&&surface.width===latest.width&&surface.height===latest.height)onFrame({...latest});
@@ -133,6 +156,9 @@ export function createVideoSurface({canvas,source,dim,signal,onFrame,onError,mod
    if(frameCallback!==entry)return;
    frameCallback=null;
    if(!current(owner,ticket))return;
+   // Skipping a native frame leaves no work queued, no synthetic frame
+   // and no time debt. The next callback supplies the latest native frame.
+   if(!pacer.eligible(performance.now())){pump();return;}
    void submitFrame(owner,ticket);
   });
   frameCallback=entry;
@@ -187,6 +213,18 @@ export function createVideoSurface({canvas,source,dim,signal,onFrame,onError,mod
   const next=checkedDisplay(options); // Reject invalid controls before any mutation or resource work.
   display=next;engine?.setDisplay(next);
  }
+ function setPlayback(rate){
+  if(disposed||!pacer.setRate(rate))return;
+  // A tighter cap can retire a frame admitted under the old rate. Preserve
+  // an already-presented texture and its current-epoch geometry authority.
+  // Never restart playback, replace the source, or re-decode to catch up.
+  if((decoding||queued)&&!pacer.eligible(performance.now())){
+   const wasFresh=freshEpoch===epoch;
+   epoch++;if(wasFresh)freshEpoch=epoch;
+   cancelFrame();queued=null;engine?.discardPending();
+  }
+  pump();
+ }
  function resize(size){
   if(disposed)return;
   try{
@@ -205,5 +243,5 @@ export function createVideoSurface({canvas,source,dim,signal,onFrame,onError,mod
  }
  if(signal.aborted)dispose();
  else {signal.addEventListener("abort",dispose,{once:true});document.addEventListener("visibilitychange",visibilityChanged);}
- return {resize,setDisplay,setVisible,dispose};
+ return {resize,setDisplay,setPlayback,setVisible,dispose};
 }

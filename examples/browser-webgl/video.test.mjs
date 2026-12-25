@@ -53,6 +53,7 @@ test('packed ESM silent local video snapshot lifecycle', {timeout:90000},async()
    assert.equal(proof.direct.negatives.length,2);
    assert.deepEqual(proof.display,['snapshot','direct'].map(mode=>({mode,retainedRedraw:true,hiddenInert:true,ownerUnchanged:true})));
    assert.deepEqual(proof.blur,['snapshot','direct'].map(mode=>({mode,retainedEdge:true,hiddenInert:true,ownerUnchanged:true,sourceUploadReused:true})));
+   assert.deepEqual(proof.pacing.map(({cappedFrames,...record})=>{assert.ok(cappedFrames>=3);return record;}),['snapshot','direct'].map(mode=>({mode,candidateDropped:true,rateCeiling:true,pendingRetired:true,retainedRedraw:true,hiddenInert:true,ownerUnchanged:true})));
    console.log(JSON.stringify({version:packed.version,integrity:packed.integrity,softwareGLRequested:software,proof}));
   }finally{clearTimeout(watchdog);}
  }finally{

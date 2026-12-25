@@ -48,7 +48,7 @@ async function verifySyntheticVideo(blob){
  }finally{try{video.pause();video.removeAttribute('src');video.load();}finally{URL.revokeObjectURL(url);video.remove();}}
 }
 const events={urls:0,revokes:0,plays:0,callbacks:0,decodes:0,uploads:0,directUploads:0,deletes:0,blurPasses:0,blurStorage:0};
-const created=new Set(),revoked=new Set(),snapshots=new Map(),sampleByCanvas=new WeakMap();
+const created=new Set(),revoked=new Set(),snapshots=new Map(),uploadedSnapshots=new WeakSet(),sampleByCanvas=new WeakMap();
 const mediaDiagnostics=[];let recorded=null;
 let heldBitmap=null,holdBitmap=false,heldPlay=null,holdPlay=false,holdRaf=false,heldRaf=null,lastDirectUploadCallback=0,holdVideoCallback=false,heldVideoCallback=null;
 const original={decode:globalThis.createImageBitmap.bind(globalThis),url:URL.createObjectURL.bind(URL),revoke:URL.revokeObjectURL.bind(URL),
@@ -93,7 +93,7 @@ function instrument(){
  };
  WebGL2RenderingContext.prototype.texImage2D=function(...args){
   const bitmap=args.at(-1);
-  if(snapshots.has(bitmap)){events.uploads++;sampleByCanvas.set(this.canvas,snapshots.get(bitmap));}
+  if(snapshots.has(bitmap)){uploadedSnapshots.add(bitmap);events.uploads++;sampleByCanvas.set(this.canvas,snapshots.get(bitmap));}
   if(bitmap instanceof HTMLVideoElement){
    // Diagnostic sampled actual mutable video immediately before the real GL
    // call. Stable source patch and tolerance account for conversion differences.
@@ -115,17 +115,18 @@ function restore(){
  HTMLMediaElement.prototype.play=original.play;HTMLVideoElement.prototype.requestVideoFrameCallback=original.rvfc;
  WebGL2RenderingContext.prototype.texImage2D=original.upload;WebGL2RenderingContext.prototype.deleteTexture=original.drop;WebGL2RenderingContext.prototype.drawArrays=original.draw;WebGL2RenderingContext.prototype.texStorage2D=original.storage;globalThis.requestAnimationFrame=original.raf;
 }
-function make(source,mode,expectedPixel,observe){
+function make(source,mode,expectedPixel,observe,playback){
  const canvas=document.createElement('canvas');document.body.append(canvas);
  const controller=new AbortController(),frames=[],errors=[];
- const port=videoSurfaceFactory.create({canvas,source,dim:DIM,mode,signal:controller.signal,onFrame(size){
+ const port=videoSurfaceFactory.create({canvas,source,dim:DIM,mode,playback,signal:controller.signal,onFrame(size){
+  const now=performance.now();
   const input=sampleByCanvas.get(canvas);
   check(input,'presented callback requires actual current uploaded video source');
   const actual=pixelAt(canvas,Math.floor(size.width/4),Math.floor(size.height/4));
   const expected=expectedPixel?expectedPixel(input):input.map((x,i)=>i===3?x:Math.round(x*(1-DIM)));
   check(actual.every((x,i)=>Math.abs(x-expected[i])<=2),'native decoded color/grade mismatch '+JSON.stringify({actual,expected}));
   check(canvas.width===size.width&&canvas.height===size.height,'exact reported frame dimensions');
-  observe?.(canvas,size);frames.push({serial:size.serial,width:size.width,height:size.height,pixel:actual});
+  observe?.(canvas,size,now);frames.push({serial:size.serial,width:size.width,height:size.height,pixel:actual});
  },onError(error){errors.push(String(error));}});
  return {canvas,controller,frames,errors,port,dispose(){port.dispose();canvas.remove();}};
 }
@@ -280,6 +281,70 @@ async function videoBlurProof(source,mode){
  }finally{owner.dispose();holdVideoCallback=false;release();}
 }
 
+// Native rVFC candidates are sampled before any costly snapshot/upload. We
+// distinguish accepted fresh texture frames from explicit retained redraws.
+async function videoPacingProof(source,mode){
+ const cap=fps=>({mode:"atMost",fps}),uploadCount=()=>mode==="snapshot"?events.uploads:events.directUploads;
+ const start=counts(),accepted=[];let lastUpload=uploadCount();
+ const owner=make({...source,id:'pacing-'+mode},mode,undefined,(_canvas,_size,now)=>{
+  if(uploadCount()!==lastUpload){equal(uploadCount(),lastUpload+1,'one fresh upload per frame');lastUpload=uploadCount();accepted.push(now);}
+ },cap(2));
+ const release=()=>{const held=heldVideoCallback;heldVideoCallback=null;held?.();};
+ // 1 ms allowance only for observing the callback after the internal timestamp.
+ const gap=(a,b)=>{check(b-a>=499,'accepted fresh presentation ceiling '+(b-a));};
+ try{
+  owner.port.resize(size(1));
+  owner.port.setPlayback(cap(2));await sleep(100);noExtra(start,counts(),'idle pacing creates no resource');
+  let invalid=false;try{owner.port.setPlayback(cap(0));}catch{invalid=true;}check(invalid,'invalid zero rate is rejected');
+  owner.port.setVisible(true);await wait(()=>accepted.length>=3||owner.errors.length,'capped native frame sequence');check(!owner.errors.length,owner.errors[0]);
+  const player=ownedVideo();check(player&&player.playbackRate===1&&!player.paused,'rate does not change native playhead pace');
+  // Freeze one real callback so all preceding work is known settled.
+  holdVideoCallback=true;await wait(()=>heldVideoCallback||owner.errors.length,'held native callback at capped rate');check(!owner.errors.length,owner.errors[0]);
+  const capped=accepted.slice();for(let i=1;i<capped.length;i++)gap(capped[i-1],capped[i]);
+  check(events.callbacks-start.callbacks-1>capped.length,'native candidates exceed accepted capped frames');
+  equal(uploadCount()-(mode==="snapshot"?start.uploads:start.directUploads),capped.length,'no dropped-candidate upload');
+  equal(events.decodes-start.decodes,mode==="snapshot"?capped.length:0,'no dropped-candidate snapshot');
+  const before=counts(),frames=owner.frames.length;
+  // Source mode reuses the exact player/texture and the held native offer.
+  owner.port.setPlayback({mode:"source"});noExtra(before,counts(),'rate change alone has no work');
+  release();await wait(()=>accepted.length>=capped.length+3||owner.errors.length,'source mode fresh frames');check(!owner.errors.length,owner.errors[0]);
+  // Tighten after the old source mode has actually admitted a candidate,
+  // not merely while its native callback is waiting for admission.
+  if(mode==="snapshot"){holdBitmap=true;await wait(()=>heldBitmap||owner.errors.length,'admitted decoded bitmap before tightening');}
+  else {holdRaf=true;await wait(()=>heldRaf||owner.errors.length,'admitted direct renderer RAF before tightening');}
+  check(!owner.errors.length,owner.errors[0]);
+  const witness=accepted.at(-1),previousCount=accepted.length,priorUploads=uploadCount(),priorFrames=owner.frames.length;
+  check(performance.now()-witness<1000,'test precondition: pending candidate precedes tightened interval');
+  const pendingBitmap=heldBitmap?.bitmap;
+  if(mode==="direct")check(heldRaf.callbackSequence>lastDirectUploadCallback,'direct candidate held before texture submission');
+  holdVideoCallback=true;const priorPlay=events.plays;
+  owner.port.setPlayback(cap(1));
+  if(mode==="snapshot"){heldBitmap.release();heldBitmap=null;await wait(()=>pendingBitmap.width===0&&pendingBitmap.height===0,'retired tightened bitmap closed');check(!uploadedSnapshots.has(pendingBitmap),'retired bitmap never uploaded');}
+  else {const held=heldRaf;heldRaf=null;held.release();}
+  await wait(()=>heldVideoCallback||owner.errors.length,'next native callback after retired candidate');check(!owner.errors.length,owner.errors[0]);
+  equal(uploadCount(),priorUploads,'tightened admitted candidate never uploads');
+  equal(owner.frames.length,priorFrames,'tightened admitted candidate never presents');
+  const retained=counts();
+  owner.port.setDisplay({fit:{mode:"cover",anchor:{horizontal:500,vertical:500},background:[0,0,0,0]},grade:{brightness:-240,contrast:1000,saturation:1000}});
+  await wait(()=>owner.frames.length>priorFrames||owner.errors.length,'retained texture redraw after pending retirement');
+  check(!owner.errors.length,owner.errors[0]);equal(owner.frames.length,priorFrames+1,'retained texture remains presentable');noExtra(retained,counts(),'retained redraw does not reupload or restart video');
+  equal(accepted.length,previousCount,'retained redraw does not create pacing witness');equal(events.plays,priorPlay,'tightening preserves playback');
+  release();await wait(()=>accepted.length>previousCount||owner.errors.length,'tightened rate fresh frame');check(!owner.errors.length,owner.errors[0]);check(accepted.at(-1)-witness>=999,'fresh acceptance remains below tightened ceiling');
+  holdVideoCallback=true;await wait(()=>heldVideoCallback||owner.errors.length,'held native callback before hidden');check(!owner.errors.length,owner.errors[0]);
+  const last=accepted.at(-1),hiddenFrames=accepted.length;
+  owner.port.setVisible(false);const hidden=counts();
+  owner.port.setPlayback(cap(3));owner.port.setPlayback(cap(2));release();await sleep(150);
+  noExtra(hidden,counts(),'hidden rate changes and late callbacks inert');equal(accepted.length,hiddenFrames,'hidden no fresh presentation');
+  owner.port.setVisible(true);await wait(()=>accepted.length>=hiddenFrames+2||owner.errors.length,'fresh capped resume');check(!owner.errors.length,owner.errors[0]);
+  gap(last,accepted[hiddenFrames]);gap(accepted[hiddenFrames],accepted[hiddenFrames+1]);
+  check(ownedVideo()===player&&owner.frames.length>=frames,'same live player across rate and visibility changes');
+  equal([events.urls-start.urls,events.revokes-start.revokes],[1,0],'one owner URL throughout pacing');
+  owner.controller.abort();owner.port.setPlayback(cap(0));const retired=counts();await sleep(100);noExtra(retired,counts(),'retired rate setter inert');
+  equal([events.urls-start.urls,events.revokes-start.revokes,events.deletes-start.deletes],[1,1,1],'pacing owner release');
+  return {mode,cappedFrames:capped.length,candidateDropped:true,rateCeiling:true,pendingRetired:true,retainedRedraw:true,hiddenInert:true,ownerUnchanged:true};
+ }finally{owner.dispose();holdVideoCallback=false;holdBitmap=false;holdRaf=false;release();heldBitmap?.release();heldBitmap=null;heldRaf?.release();heldRaf=null;}
+}
+
 try{
  const blob=await syntheticVideo();recorded={bytes:blob.size,mime:blob.type};await verifySyntheticVideo(blob);
  check(videoSurfaceFactory.apiVersion===1&&videoSurfaceFactory.create===createVideoSurface,'actual package export');
@@ -369,8 +434,9 @@ try{
  const direct=await directProof(source);
  const display=[await videoDisplayProof(source,'snapshot'),await videoDisplayProof(source,'direct')];
  const blur=[await videoBlurProof(source,'snapshot'),await videoBlurProof(source,'direct')];
+ const pacing=[await videoPacingProof(source,'snapshot'),await videoPacingProof(source,'direct')];
  check(created.size===revoked.size&&allClosed(),'all local owner URLs and bitmap resources released');
- const result={passed:true,positive,direct,display,blur,errors,counts:counts(),silentInput:true,notes:'Same original procedural silent VP8 input, default snapshots and explicit direct video texture; no physical FPS or zero-copy claim'};
+ const result={passed:true,positive,direct,display,blur,pacing,errors,counts:counts(),silentInput:true,notes:'Same original procedural silent VP8 input, default snapshots and explicit direct video texture; no physical FPS or zero-copy claim'};
  restore();await fetch('/result',{method:'POST',body:JSON.stringify(result)});
 }catch(error){
  restore();await fetch('/result',{method:'POST',body:JSON.stringify({passed:false,error:String(error),stack:error?.stack,events,recorded,mediaDiagnostics})});
