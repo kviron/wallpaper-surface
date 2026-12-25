@@ -47,13 +47,13 @@ async function verifySyntheticVideo(blob){
   check(video.videoWidth===W&&video.videoHeight===H&&video.currentSrc===url&&video.srcObject===null&&video.muted&&video.volume===0,'independent synthetic VP8 metadata');
  }finally{try{video.pause();video.removeAttribute('src');video.load();}finally{URL.revokeObjectURL(url);video.remove();}}
 }
-const events={urls:0,revokes:0,plays:0,callbacks:0,decodes:0,uploads:0,directUploads:0,deletes:0};
+const events={urls:0,revokes:0,plays:0,callbacks:0,decodes:0,uploads:0,directUploads:0,deletes:0,blurPasses:0,blurStorage:0};
 const created=new Set(),revoked=new Set(),snapshots=new Map(),sampleByCanvas=new WeakMap();
 const mediaDiagnostics=[];let recorded=null;
 let heldBitmap=null,holdBitmap=false,heldPlay=null,holdPlay=false,holdRaf=false,heldRaf=null,lastDirectUploadCallback=0,holdVideoCallback=false,heldVideoCallback=null;
 const original={decode:globalThis.createImageBitmap.bind(globalThis),url:URL.createObjectURL.bind(URL),revoke:URL.revokeObjectURL.bind(URL),
  play:HTMLMediaElement.prototype.play,rvfc:HTMLVideoElement.prototype.requestVideoFrameCallback,
- upload:WebGL2RenderingContext.prototype.texImage2D,drop:WebGL2RenderingContext.prototype.deleteTexture,raf:globalThis.requestAnimationFrame.bind(globalThis),
+ upload:WebGL2RenderingContext.prototype.texImage2D,drop:WebGL2RenderingContext.prototype.deleteTexture,draw:WebGL2RenderingContext.prototype.drawArrays,storage:WebGL2RenderingContext.prototype.texStorage2D,raf:globalThis.requestAnimationFrame.bind(globalThis),
  createElement:document.createElement,createDescriptor:Object.getOwnPropertyDescriptor(document,"createElement")};
 function pixelAt(drawable,x,y){
  const c=document.createElement('canvas');c.width=c.height=1;
@@ -101,6 +101,8 @@ function instrument(){
   }
   return original.upload.apply(this,args);
  };
+ WebGL2RenderingContext.prototype.drawArrays=function(...args){if(this.getParameter(this.FRAMEBUFFER_BINDING))events.blurPasses++;return original.draw.apply(this,args);};
+ WebGL2RenderingContext.prototype.texStorage2D=function(...args){events.blurStorage++;return original.storage.apply(this,args);};
  WebGL2RenderingContext.prototype.deleteTexture=function(texture){if(texture)events.deletes++;return original.drop.call(this,texture);};
  globalThis.requestAnimationFrame=callback=>original.raf(ts=>{
   if(holdRaf&&events.callbacks>lastDirectUploadCallback){holdRaf=false;heldRaf={callbackSequence:events.callbacks,release:()=>callback(ts)};return;}
@@ -111,9 +113,9 @@ function restore(){
  if(original.createDescriptor)Object.defineProperty(document,"createElement",original.createDescriptor);else delete document.createElement;
  globalThis.createImageBitmap=original.decode;URL.createObjectURL=original.url;URL.revokeObjectURL=original.revoke;
  HTMLMediaElement.prototype.play=original.play;HTMLVideoElement.prototype.requestVideoFrameCallback=original.rvfc;
- WebGL2RenderingContext.prototype.texImage2D=original.upload;WebGL2RenderingContext.prototype.deleteTexture=original.drop;globalThis.requestAnimationFrame=original.raf;
+ WebGL2RenderingContext.prototype.texImage2D=original.upload;WebGL2RenderingContext.prototype.deleteTexture=original.drop;WebGL2RenderingContext.prototype.drawArrays=original.draw;WebGL2RenderingContext.prototype.texStorage2D=original.storage;globalThis.requestAnimationFrame=original.raf;
 }
-function make(source,mode,expectedPixel){
+function make(source,mode,expectedPixel,observe){
  const canvas=document.createElement('canvas');document.body.append(canvas);
  const controller=new AbortController(),frames=[],errors=[];
  const port=videoSurfaceFactory.create({canvas,source,dim:DIM,mode,signal:controller.signal,onFrame(size){
@@ -123,7 +125,7 @@ function make(source,mode,expectedPixel){
   const expected=expectedPixel?expectedPixel(input):input.map((x,i)=>i===3?x:Math.round(x*(1-DIM)));
   check(actual.every((x,i)=>Math.abs(x-expected[i])<=2),'native decoded color/grade mismatch '+JSON.stringify({actual,expected}));
   check(canvas.width===size.width&&canvas.height===size.height,'exact reported frame dimensions');
-  frames.push({serial:size.serial,width:size.width,height:size.height,pixel:actual});
+  observe?.(canvas,size);frames.push({serial:size.serial,width:size.width,height:size.height,pixel:actual});
  },onError(error){errors.push(String(error));}});
  return {canvas,controller,frames,errors,port,dispose(){port.dispose();canvas.remove();}};
 }
@@ -253,6 +255,31 @@ async function videoDisplayProof(source,mode){
  }finally{owner.dispose();holdVideoCallback=false;release();}
 }
 
+// Real held-frame blur applies to the already accepted texture in both video
+// modes. Compare a nonuniform edge against the exact previously presented
+// ungraded frame; no changes to native media/decode/upload admission.
+async function videoBlurProof(source,mode){
+ const display=radius=>({fit:{mode:'stretch',anchor:{horizontal:500,vertical:500},background:[0,0,0,0]},grade:{brightness:0,contrast:1000,saturation:1000},blurRadius:radius});
+ let edge,selected=0;const start=counts();
+ const owner=make({...source,id:'blur-'+mode},mode,input=>input,(canvas)=>{const gl=canvas.getContext('webgl2'),p=new Uint8Array(3*3*4);gl.readPixels(W/2-1,H/2-1,3,3,gl.RGBA,gl.UNSIGNED_BYTE,p);edge=p;});
+ const release=()=>{const held=heldVideoCallback;heldVideoCallback=null;held?.();};
+ try{
+  owner.port.setDisplay(display(0));owner.port.resize(size(1,W,H));owner.port.setVisible(true);await wait(()=>owner.frames.length>=2||owner.errors.length,'initial unblurred video frame');check(!owner.errors.length,owner.errors[0]);
+  holdVideoCallback=true;await wait(()=>heldVideoCallback||owner.errors.length,'held native callback before blur');check(!owner.errors.length,owner.errors[0]);
+  const player=ownedVideo(),raw=edge.slice(),before=counts(),frames=owner.frames.length;
+  const sums=[0,0,0,0];for(let i=0;i<raw.length;i+=4){for(let c=0;c<3;c++)sums[c]+=raw[i+c]*raw[i+3];sums[3]+=raw[i+3];}
+  const alpha=Math.floor((sums[3]+4)/9),expected=alpha?[...sums.slice(0,3).map(v=>Math.floor((v+Math.floor(sums[3]/2))/sums[3])),alpha]:[0,0,0,0];
+  check(expected.some((v,i)=>v!==raw[16+i]),'nonuniform source edge must change');
+  selected=1;owner.port.setDisplay(display(selected));await wait(()=>owner.frames.length>frames||owner.errors.length,'blurred retained frame');check(!owner.errors.length,owner.errors[0]);
+  equal([...edge.subarray(16,20)],expected,'actual retained edge exact clipped blur');equal(owner.frames.length,frames+1,'one settings-only blur redraw');
+  equal(counts(),{...before,blurPasses:before.blurPasses+2,blurStorage:before.blurStorage+2},'blur does not replay native media or upload source');check(ownedVideo()===player,'same video owner');
+  owner.port.setVisible(false);const hidden=counts(),hiddenFrames=owner.frames.length;selected=2;owner.port.setDisplay(display(selected));release();await sleep(150);noExtra(hidden,counts(),'hidden radius update records only');equal(owner.frames.length,hiddenFrames,'hidden radius update no presentation');
+  owner.port.setVisible(true);await wait(()=>owner.frames.length>hiddenFrames||owner.errors.length,'fresh blurred video after visibility');check(!owner.errors.length,owner.errors[0]);check(ownedVideo()===player,'same video after resume');check(events.blurPasses>hidden.blurPasses,'new source recomputes blur');equal(events.blurStorage,start.blurStorage+2,'reuses same direct blur scratch');
+  owner.controller.abort();const retired=counts();await sleep(100);noExtra(retired,counts(),'aborted blur owner inert');equal([events.urls-start.urls,events.revokes-start.revokes,events.deletes-start.deletes],[1,1,3],'exact video blur resources released');
+  return {mode,retainedEdge:true,hiddenInert:true,ownerUnchanged:true,sourceUploadReused:true};
+ }finally{owner.dispose();holdVideoCallback=false;release();}
+}
+
 try{
  const blob=await syntheticVideo();recorded={bytes:blob.size,mime:blob.type};await verifySyntheticVideo(blob);
  check(videoSurfaceFactory.apiVersion===1&&videoSurfaceFactory.create===createVideoSurface,'actual package export');
@@ -341,8 +368,9 @@ try{
  check(rejected,'unexpected MIME rejected before media resource');
  const direct=await directProof(source);
  const display=[await videoDisplayProof(source,'snapshot'),await videoDisplayProof(source,'direct')];
+ const blur=[await videoBlurProof(source,'snapshot'),await videoBlurProof(source,'direct')];
  check(created.size===revoked.size&&allClosed(),'all local owner URLs and bitmap resources released');
- const result={passed:true,positive,direct,display,errors,counts:counts(),silentInput:true,notes:'Same original procedural silent VP8 input, default snapshots and explicit direct video texture; no physical FPS or zero-copy claim'};
+ const result={passed:true,positive,direct,display,blur,errors,counts:counts(),silentInput:true,notes:'Same original procedural silent VP8 input, default snapshots and explicit direct video texture; no physical FPS or zero-copy claim'};
  restore();await fetch('/result',{method:'POST',body:JSON.stringify(result)});
 }catch(error){
  restore();await fetch('/result',{method:'POST',body:JSON.stringify({passed:false,error:String(error),stack:error?.stack,events,recorded,mediaDiagnostics})});

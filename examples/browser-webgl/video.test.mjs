@@ -9,7 +9,7 @@ import {dirname,basename,resolve,join} from 'node:path';
 import {fileURLToPath} from 'node:url';
 import {createDemoServer} from './server.mjs';
 const here=dirname(fileURLToPath(import.meta.url)),source=resolve(here,'../../packages/browser-webgl');
-const files=['LICENSE','NOTICE','README.md','index.d.ts','index.mjs','package.json','renderer.mjs','video.mjs'];
+const files=['LICENSE','NOTICE','README.md','blur.mjs','index.d.ts','index.mjs','package.json','renderer.mjs','video.mjs'];
 async function installedNpm(){
  const node=dirname(process.execPath);
  for(const candidate of [process.env.npm_execpath,join(node,'node_modules/npm/bin/npm-cli.js'),resolve(node,'../lib/node_modules/npm/bin/npm-cli.js'),'/usr/share/nodejs/npm/bin/npm-cli.js'].filter(Boolean)){
@@ -52,6 +52,7 @@ test('packed ESM silent local video snapshot lifecycle', {timeout:90000},async()
    assert.equal(proof.direct.positive.hideRetired,true);assert.equal(proof.direct.positive.abortRetired,true);
    assert.equal(proof.direct.negatives.length,2);
    assert.deepEqual(proof.display,['snapshot','direct'].map(mode=>({mode,retainedRedraw:true,hiddenInert:true,ownerUnchanged:true})));
+   assert.deepEqual(proof.blur,['snapshot','direct'].map(mode=>({mode,retainedEdge:true,hiddenInert:true,ownerUnchanged:true,sourceUploadReused:true})));
    console.log(JSON.stringify({version:packed.version,integrity:packed.integrity,softwareGLRequested:software,proof}));
   }finally{clearTimeout(watchdog);}
  }finally{

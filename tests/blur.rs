@@ -116,3 +116,70 @@ fn separable_rolling_sums_agree_with_naive_square_kernel() {
         }
     }
 }
+
+#[test]
+fn packed_browser_blur_goldens_match_portable_rust_blur_fit_grade() {
+    use wallpaper_surface_sdk::{Anchor, FitMode, FitOptions, ImageGrade, fit_rgba};
+    let source = [
+        255, 0, 0, 255, 0, 0, 0, 0, 0, 0, 255, 128, 255, 255, 255, 1, 0, 0, 0, 255, 0, 255, 0, 255,
+        255, 0, 255, 128, 0, 0, 0, 0, 255, 255, 0, 255, 0, 255, 255, 128, 0, 0, 0, 0, 255, 255,
+        255, 255, 0, 0, 255, 1, 255, 0, 0, 128, 0, 0, 0, 0,
+    ];
+    fn bytes(values: &[u8]) -> String {
+        format!(
+            "[{}]",
+            values
+                .iter()
+                .map(u8::to_string)
+                .collect::<Vec<_>>()
+                .join(",")
+        )
+    }
+    let extent = Extent::new(5, 3).unwrap();
+    let cases: Vec<_> = [0, 1, 2, u32::MAX]
+        .into_iter()
+        .map(|radius| {
+            let pixels = blur_rgba(&source, extent, radius).unwrap();
+            format!(r#"{{"radius":{radius},"pixels":{}}}"#, bytes(&pixels))
+        })
+        .collect();
+    let blurred = blur_rgba(&source, extent, 1).unwrap();
+    let mut fitted = fit_rgba(
+        extent,
+        &blurred,
+        Extent::new(7, 5).unwrap(),
+        FitOptions {
+            mode: FitMode::Native,
+            anchor: Anchor::new(500, 500).unwrap(),
+            background: [15, 35, 55, 128],
+        },
+    )
+    .unwrap();
+    ImageGrade::new(-240, 1000, 1000)
+        .unwrap()
+        .apply_rgba8(&mut fitted)
+        .unwrap();
+    let (w, h) = (259u32, 257u32);
+    let mut large = [255, 254, 253, 255].repeat((w * h) as usize);
+    large[..4].copy_from_slice(&[0, 5, 8, 255]);
+    let center = ((w * h / 2) * 4) as usize;
+    large[center..center + 4].copy_from_slice(&[127, 23, 17, 0]);
+    let weighted: u64 = large
+        .as_chunks::<4>()
+        .0
+        .iter()
+        .map(|p| u64::from(p[0]) * u64::from(p[3]))
+        .sum();
+    assert!(weighted > u64::from(u32::MAX));
+    let result = blur_rgba(&large, Extent::new(w, h).unwrap(), u32::MAX).unwrap();
+    let pixel = &result[..4];
+    assert!(result.as_chunks::<4>().0.iter().all(|p| p == pixel));
+    let json = format!(
+        r#"{{"source":{{"width":5,"height":3,"pixels":{}}},"cases":[{}],"fitGrade":{{"width":7,"height":5,"pixels":{}}},"large":{{"width":{w},"height":{h},"pixel":{}}}}}"#,
+        bytes(&source),
+        cases.join(","),
+        bytes(&fitted),
+        bytes(pixel)
+    );
+    assert_eq!(json, include_str!("blur-goldens.json").trim());
+}

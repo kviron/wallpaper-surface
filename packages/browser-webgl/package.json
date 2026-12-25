@@ -8,5 +8,5 @@
   "description": "Local checked-raster and muted-video browser-owned WebGL2 wallpaper surfaces",
   "type": "module",
   "exports": {".": {"types": "./index.d.ts", "import": "./index.mjs"}},
-  "files": ["index.mjs", "index.d.ts", "renderer.mjs", "video.mjs", "README.md", "LICENSE", "NOTICE"]
+  "files": ["index.mjs", "index.d.ts", "renderer.mjs", "blur.mjs", "video.mjs", "README.md", "LICENSE", "NOTICE"]
 }

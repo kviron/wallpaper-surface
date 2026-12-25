@@ -6,6 +6,8 @@ export interface SurfaceSize {serial:number;width:number;height:number;dpr:numbe
 export interface DisplayOptions {
  readonly fit:Readonly<{mode:"cover"|"contain"|"stretch"|"native";anchor:Readonly<{horizontal:number;vertical:number}>;background:readonly [number,number,number,number]}>;
  readonly grade:Readonly<{brightness:number;contrast:number;saturation:number}>;
+ /** Original source texels, clipped alpha-weighted square box. Omitted = 0. */
+ readonly blurRadius?:number;
 }
 export interface SurfaceInput {canvas:HTMLCanvasElement;source:Readonly<CheckedRaster>;dim:number;signal:AbortSignal;onFrame:(size:SurfaceSize)=>void;onError:(error?:unknown)=>void;}
 export interface ImageSurface {resize(size:SurfaceSize):void;setDisplay(options:DisplayOptions):void;setVisible(visible:boolean):void;dispose():void;}

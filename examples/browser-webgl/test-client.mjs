@@ -54,6 +54,83 @@ async function displayProof(){
   return {rustCases:golden.cases.length,frames:result.length,sourceUploads:uploads,decodes:decodeCount-beforeDecode,hiddenRetained:true,invalidRetained:true};
  }finally{port.dispose();canvas.remove();WebGL2RenderingContext.prototype.texImage2D=originalUpload;}
 }
+// Real packed raster adapter, one immutable PNG upload, exact Rust blur
+// outputs and independent fit+grade ordering. Offscreen passes are observed,
+// never substituted or counted from a fabricated renderer.
+async function blurProof(){
+ const golden=await fetch('/blur-goldens.json').then(r=>r.json());
+ const input=document.createElement('canvas');input.width=golden.source.width;input.height=golden.source.height;
+ input.getContext('2d').putImageData(new ImageData(new Uint8ClampedArray(golden.source.pixels),input.width,input.height),0,0);
+ const blob=await new Promise(r=>input.toBlob(r,'image/png'));
+ const canvas=document.createElement('canvas');document.body.append(canvas);const owner=new AbortController();let frames=[],errors=[];
+ const glProto=WebGL2RenderingContext.prototype,original={upload:glProto.texImage2D,storage:glProto.texStorage2D,draw:glProto.drawArrays,drop:glProto.deleteTexture};
+ const counts={uploads:0,storage:0,passes:0,deletes:0};
+ glProto.texImage2D=function(...a){if(this.canvas===canvas)counts.uploads++;return original.upload.apply(this,a)};
+ glProto.texStorage2D=function(...a){if(this.canvas===canvas)counts.storage++;return original.storage.apply(this,a)};
+ glProto.drawArrays=function(...a){if(this.canvas===canvas&&this.getParameter(this.FRAMEBUFFER_BINDING))counts.passes++;return original.draw.apply(this,a)};
+ glProto.deleteTexture=function(...a){if(this.canvas===canvas&&a[0])counts.deletes++;return original.drop.apply(this,a)};
+ const beforeDecode=decodeCount,read=(gl,w,h)=>{const pixels=new Uint8Array(w*h*4);gl.readPixels(0,0,w,h,gl.RGBA,gl.UNSIGNED_BYTE,pixels);const rows=[];for(let y=h-1;y>=0;y--)rows.push(...pixels.subarray(y*w*4,(y+1)*w*4));return rows;};
+ const port=createImageSurface({canvas,source:{id:'blur-proof',revision:1,mime:'image/png',width:input.width,height:input.height,blob},dim:.7,signal:owner.signal,onFrame(size){frames.push({size,pixels:read(canvas.getContext('webgl2'),size.width,size.height)})},onError:e=>errors.push(String(e))});
+ const opts=(radius,fit=false)=>({fit:{mode:fit?'native':'stretch',anchor:{horizontal:500,vertical:500},background:fit?[15,35,55,128]:[0,0,0,0]},grade:{brightness:fit?-240:0,contrast:1000,saturation:1000},blurRadius:radius});
+ const sized=(serial,w=5,h=3)=>({serial,width:w,height:h,dpr:1});
+ const checkFrame=async(prev,pixels,tol=0)=>{await wait(()=>frames.length>prev||errors.length);assert(!errors.length,errors[0]);const a=frames.at(-1).pixels;equal(a.length,pixels.length);assert(a.every((v,i)=>Math.abs(v-pixels[i])<=(i%4===3?0:tol)),'Rust blur golden mismatch '+JSON.stringify({actual:a,expected:pixels}));};
+ try{
+  port.setDisplay(opts(0));port.resize(sized(1));await nextFrames();equal(counts,{uploads:0,storage:0,passes:0,deletes:0});
+  port.setVisible(true);await checkFrame(0,golden.cases[0].pixels);equal(counts,{uploads:1,storage:0,passes:0,deletes:0});
+  let prev=frames.length;port.setDisplay(opts(1));await checkFrame(prev,golden.cases[1].pixels);equal(counts,{uploads:1,storage:2,passes:2,deletes:0});
+  // Fit, grade and target size are downstream; the exact same blurred texture is reused.
+  prev=frames.length;port.setDisplay(opts(1,true));port.resize(sized(2,7,5));await checkFrame(prev,golden.fitGrade.pixels,1);equal(counts,{uploads:1,storage:2,passes:2,deletes:0});
+  prev=frames.length;port.setDisplay(opts(2));port.resize(sized(3));await checkFrame(prev,golden.cases[2].pixels);equal(counts,{uploads:1,storage:2,passes:4,deletes:0});
+  port.setVisible(false);const hidden={...counts};prev=frames.length;port.setDisplay(opts(0xffffffff));await nextFrames();equal(counts,hidden);equal(frames.length,prev);
+  port.setVisible(true);await checkFrame(prev,golden.cases[3].pixels);equal(counts,{uploads:1,storage:2,passes:6,deletes:0});
+  prev=frames.length;for(const invalid of [-1,0x100000000,1.5,NaN,null]){let rejected=false;try{port.setDisplay(opts(invalid))}catch{rejected=true}assert(rejected,'invalid blurRadius rejected synchronously');}await nextFrames();equal(frames.length,prev);equal(counts,{uploads:1,storage:2,passes:6,deletes:0});
+  port.setDisplay(opts(0));await checkFrame(prev,golden.cases[0].pixels);equal(counts,{uploads:1,storage:2,passes:6,deletes:2});equal(decodeCount,beforeDecode+1);
+  owner.abort();const retired=frames.length;port.setDisplay(opts(1));port.setVisible(true);await nextFrames();equal(frames.length,retired);equal(counts,{uploads:1,storage:2,passes:6,deletes:3});
+  return {frames:frames.length,decodes:decodeCount-beforeDecode,sourceUploads:counts.uploads,offscreenPasses:counts.passes,allocated:counts.storage,released:counts.deletes,hiddenInert:true,identity:true};
+ }finally{port.dispose();canvas.remove();glProto.texImage2D=original.upload;glProto.texStorage2D=original.storage;glProto.drawArrays=original.draw;glProto.deleteTexture=original.drop;}
+}
+// Raw renderer fixture verifies exact transparent RGB identity and actual
+// >u32 accumulated prefix path from the same separately packed module.
+async function largeBlurProof(){
+ const {createBrowserRenderer}=await import('/package/renderer.mjs'),golden=await fetch('/blur-goldens.json').then(r=>r.json()),{width:w,height:h,pixel}=golden.large;
+ const canvas=document.createElement('canvas');document.body.append(canvas);let frames=[],errors=[],passes=0,storage=0,uploads=0,deletes=0;
+ const proto=WebGL2RenderingContext.prototype,original={draw:proto.drawArrays,storage:proto.texStorage2D,upload:proto.texImage2D,drop:proto.deleteTexture};
+ proto.drawArrays=function(...a){if(this.canvas===canvas&&this.getParameter(this.FRAMEBUFFER_BINDING))passes++;return original.draw.apply(this,a)};
+ proto.texStorage2D=function(...a){if(this.canvas===canvas)storage++;return original.storage.apply(this,a)};
+ proto.texImage2D=function(...a){if(this.canvas===canvas)uploads++;return original.upload.apply(this,a)};
+ proto.deleteTexture=function(...a){if(this.canvas===canvas&&a[0])deletes++;return original.drop.apply(this,a)};
+ const engine=createBrowserRenderer(canvas,{onError:e=>errors.push(String(e)),onPresented(c){const gl=c.getContext('webgl2'),p=new Uint8Array(w*h*4);gl.readPixels(0,0,w,h,gl.RGBA,gl.UNSIGNED_BYTE,p);frames.push(p);}});
+ const source=new Uint8Array(w*h*4);for(let i=0;i<source.length;i+=4)source.set([255,254,253,255],i);source.set([0,5,8,255]);const center=Math.floor(w*h/2)*4;source.set([127,23,17,0],center);
+ const options=radius=>({fit:{mode:'stretch',anchor:{horizontal:500,vertical:500},background:[0,0,0,0]},grade:{brightness:0,contrast:1000,saturation:1000},blurRadius:radius});
+ const awaitFrame=async(prev)=>{await wait(()=>frames.length>prev||errors.length);assert(!errors.length,errors[0]);};
+ const uniform=expected=>assert(frames.at(-1).every((v,i)=>v===expected[i%4]),'wide weighted prefix mismatch');
+ try{
+  engine.resize(w,h);engine.setDisplay(options(0));await engine.select(async()=>({width:w,height:h,pixels:source}));engine.setVisible(true);await awaitFrame(0);
+  // The actual raw upload retains arbitrary RGB under zero alpha. Readback is bottom-up.
+  const row=Math.floor(center/4/w),col=center/4%w,index=((h-1-row)*w+col)*4;equal([...frames[0].subarray(index,index+4)],[127,23,17,0]);equal([passes,storage,uploads],[0,0,1]);
+  engine.setDisplay(options(0xffffffff));await awaitFrame(1);uniform(pixel);equal([passes,storage,uploads],[20,5,1]);
+  // New exact source generation with same radius reuses scratch, not pixels.
+  const alternate=new Uint8Array(source.length);for(let i=0;i<alternate.length;i+=4)alternate.set([128,64,32,255],i);
+  await engine.select(async()=>({width:w,height:h,pixels:alternate}));await awaitFrame(2);uniform([128,64,32,255]);equal([passes,storage,uploads],[40,5,2]);
+  engine.close();equal(deletes,6);return {pixels:w*h,frames:frames.length,passes,storage,uploads,deletes,wideCarry:true};
+ }finally{engine.close();canvas.remove();proto.drawArrays=original.draw;proto.texStorage2D=original.storage;proto.texImage2D=original.upload;proto.deleteTexture=original.drop;}
+}
+// Reentrant resource notifications must not authorize blur or paint after a
+// freshly uploaded source was hidden or retired, even before its first draw.
+async function reentrantBlurProof(){
+ const {createBrowserRenderer}=await import('/package/renderer.mjs');const canvas=document.createElement('canvas');document.body.append(canvas);let engine,mode='hide',uploads=0,passes=0,frames=[],errors=[];
+ const proto=WebGL2RenderingContext.prototype,draw=proto.drawArrays;proto.drawArrays=function(...a){if(this.canvas===canvas&&this.getParameter(this.FRAMEBUFFER_BINDING))passes++;return draw.apply(this,a)};
+ engine=createBrowserRenderer(canvas,{onError:e=>errors.push(String(e)),onResource(event){if(event.type!=='uploaded')return;uploads++;if(mode==='hide'){mode='normal';engine.setVisible(false);}else if(mode==='retire'){mode='normal';engine.discardPending();}},onPresented(c,frame){const p=new Uint8Array(4);c.getContext('webgl2').readPixels(1,0,1,1,0x1908,0x1401,p);frames.push({generation:frame.generation,pixel:[...p]});}});
+ const source=(color)=>({width:3,height:1,pixels:new Uint8Array([...color,...color,...color])});
+ try{
+  engine.resize(3,1);engine.setDisplay({fit:{mode:'stretch',anchor:{horizontal:500,vertical:500},background:[0,0,0,0]},grade:{brightness:0,contrast:1000,saturation:1000},blurRadius:1});
+  await engine.select(async()=>source([180,35,20,255]));engine.setVisible(true);await wait(()=>uploads===1||errors.length);await nextFrames();assert(!errors.length,errors[0]);equal([passes,frames.length],[0,0]);
+  engine.setVisible(true);await wait(()=>frames.length===1||errors.length);assert(!errors.length,errors[0]);equal([passes,uploads],[2,1]);equal(frames[0],{generation:1,pixel:[180,35,20,255]});
+  mode='retire';await engine.select(async()=>source([255,0,0,255]));await wait(()=>uploads===2||errors.length);await nextFrames();assert(!errors.length,errors[0]);equal([passes,frames.length],[2,1]);
+  await engine.select(async()=>source([40,80,160,255]));await wait(()=>frames.length===2||errors.length);assert(!errors.length,errors[0]);equal([passes,uploads],[4,3]);equal(frames[1],{generation:4,pixel:[40,80,160,255]});
+  return {uploads,passes,frames:frames.length,hiddenInert:true,retiredInert:true};
+ }finally{engine.close();canvas.remove();proto.drawArrays=draw;}
+}
 // Coprime target/source geometry and noncenter anchor force the exact wide
 // rational path. Pixel 2578 is a diagnostic float32 rounding counterexample;
 // compare the full row against direct rational CPU centers, not colors alone.
@@ -85,7 +162,7 @@ try {
  demo.dispose();const disposed=frames.length;await nextFrames();equal(frames.length,disposed);equal(status(),'disposed fallback');assert(!demo.stage.querySelector('canvas'),'disposed canvas detached');
  await demo.replace({invalid:true});await wait(()=>status()==='error fallback');equal(frames.length,disposed);assert(!demo.stage.querySelector('canvas'),'failed canvas detached');equal(decodeCount,3);
  demo.destroy();
- const legacyDecodeCount=decodeCount,display=await displayProof(),wideFit=await wideFitProof();
+ const legacyDecodeCount=decodeCount,display=await displayProof(),wideFit=await wideFitProof(),blur=await blurProof(),largeBlur=await largeBlurProof(),reentrantBlur=await reentrantBlurProof();
  globalThis.createImageBitmap=decode;
- await fetch('/result',{method:'POST',body:JSON.stringify({passed:true,decodeCount:legacyDecodeCount,display,wideFit,frames,final:'error fallback',notes:'synthetic procedural PNG, logical browser frames only'})});
+ await fetch('/result',{method:'POST',body:JSON.stringify({passed:true,decodeCount:legacyDecodeCount,display,wideFit,blur,largeBlur,reentrantBlur,frames,final:'error fallback',notes:'synthetic procedural PNG, logical browser frames only'})});
 }catch(error){demo.destroy();await fetch('/result',{method:'POST',body:JSON.stringify({passed:false,error:String(error)})});}

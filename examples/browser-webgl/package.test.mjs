@@ -9,7 +9,7 @@ import {dirname,basename,resolve,join} from 'node:path';
 import {fileURLToPath} from 'node:url';
 import {createDemoServer} from './server.mjs';
 const here=dirname(fileURLToPath(import.meta.url)),source=resolve(here,'../../packages/browser-webgl');
-const files=['LICENSE','NOTICE','README.md','index.d.ts','index.mjs','package.json','renderer.mjs','video.mjs'];
+const files=['LICENSE','NOTICE','README.md','blur.mjs','index.d.ts','index.mjs','package.json','renderer.mjs','video.mjs'];
 const digest=(bytes,algorithm,encoding)=>createHash(algorithm).update(bytes).digest(encoding);
 async function installedNpm(){
  const node=dirname(process.execPath);
@@ -51,7 +51,7 @@ test('private ESM tarball and standalone procedural browser example', {timeout:6
   if(software)args.push('--use-angle=swiftshader','--enable-unsafe-swiftshader');
   browser=spawn(chrome,[...args,'http://127.0.0.1:'+server.address().port+'/test.html'],{windowsHide:true,stdio:'ignore'});browser.on('error',reject);browser.on('exit',code=>reject(Error('Browser exited before proof: '+code)));
   const watchdog=setTimeout(()=>reject(Error('Standalone browser proof timed out')),30000);
-  try{const proof=await result;assert.equal(proof.passed,true,proof.error);assert.equal(proof.decodeCount,3);assert.ok(proof.frames.length>=4);assert.deepEqual(proof.display,{rustCases:13,frames:14,sourceUploads:1,decodes:1,hiddenRetained:true,invalidRetained:true});assert.deepEqual(proof.wideFit,{width:4001,height:1081,checkedPixels:4001,diagnosticSource:2577});console.log(JSON.stringify({version:packed.version,integrity,files,softwareGLRequested:software,proof}));}
+  try{const proof=await result;assert.equal(proof.passed,true,proof.error);assert.equal(proof.decodeCount,3);assert.ok(proof.frames.length>=4);assert.deepEqual(proof.display,{rustCases:13,frames:14,sourceUploads:1,decodes:1,hiddenRetained:true,invalidRetained:true});assert.deepEqual(proof.wideFit,{width:4001,height:1081,checkedPixels:4001,diagnosticSource:2577});assert.deepEqual(proof.blur,{frames:6,decodes:1,sourceUploads:1,offscreenPasses:6,allocated:2,released:3,hiddenInert:true,identity:true});assert.deepEqual(proof.largeBlur,{pixels:66563,frames:3,passes:40,storage:5,uploads:2,deletes:6,wideCarry:true});assert.deepEqual(proof.reentrantBlur,{uploads:3,passes:4,frames:2,hiddenInert:true,retiredInert:true});console.log(JSON.stringify({version:packed.version,integrity,files,softwareGLRequested:software,proof}));}
   finally{clearTimeout(watchdog);}
  }finally{
   if(browser&&browser.exitCode===null&&browser.signalCode===null){const exited=once(browser,'exit');browser.kill();await exited.catch(()=>{});}
@@ -63,7 +63,7 @@ test('private ESM tarball and standalone procedural browser example', {timeout:6
 
 test('root Git-entry ESM package exports the canonical browser implementation', {timeout:30000},async()=>{
  const root=resolve(here,'../..'),npmCli=await installedNpm(),temp=await mkdtemp(join(tmpdir(),'wallpaper-sdk-root-browser-'));
- const expected=['LICENSE','NOTICE','README.md','package.json','packages/browser-webgl/LICENSE','packages/browser-webgl/NOTICE','packages/browser-webgl/README.md','packages/browser-webgl/index.d.ts','packages/browser-webgl/index.mjs','packages/browser-webgl/renderer.mjs','packages/browser-webgl/video.mjs'];
+ const expected=['LICENSE','NOTICE','README.md','package.json','packages/browser-webgl/LICENSE','packages/browser-webgl/NOTICE','packages/browser-webgl/README.md','packages/browser-webgl/blur.mjs','packages/browser-webgl/index.d.ts','packages/browser-webgl/index.mjs','packages/browser-webgl/renderer.mjs','packages/browser-webgl/video.mjs'];
  try {
   const npm=args=>execFileSync(process.execPath,[npmCli,...args],{cwd:root,encoding:'utf8',stdio:['ignore','pipe','pipe']});
   const tar=args=>execFileSync('tar',args,{cwd:temp,encoding:'utf8',stdio:['ignore','pipe','pipe']});

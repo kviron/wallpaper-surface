@@ -1,16 +1,18 @@
+import {createSourceBlur} from "./blur.mjs";
+
 // Browser controls deliberately share the portable Rust fixed-point domains.
 const integerIn=(n,min,max)=>Number.isInteger(n)&&n>=min&&n<=max;
 export function checkedDisplay(options){
  const fit=options?.fit, anchor=fit?.anchor, supplied=fit?.background, grade=options?.grade;
  const mode=fit?.mode,horizontal=anchor?.horizontal,vertical=anchor?.vertical;
  const background=Array.isArray(supplied)&&supplied.length===4?[supplied[0],supplied[1],supplied[2],supplied[3]]:undefined;
- const brightness=grade?.brightness,contrast=grade?.contrast,saturation=grade?.saturation;
+ const brightness=grade?.brightness,contrast=grade?.contrast,saturation=grade?.saturation,blurRadius=options?.blurRadius===undefined?0:options.blurRadius;
  if(!['cover','contain','stretch','native'].includes(mode)||!integerIn(horizontal,0,1000)||!integerIn(vertical,0,1000)||
     !background||background.length!==4||!background.every(n=>integerIn(n,0,255))||
-    !integerIn(brightness,-1000,1000)||!integerIn(contrast,0,65535)||!integerIn(saturation,0,65535))
+    !integerIn(blurRadius,0,0xffffffff)||!integerIn(brightness,-1000,1000)||!integerIn(contrast,0,65535)||!integerIn(saturation,0,65535))
   throw new RangeError('Invalid display options');
  return Object.freeze({fit:Object.freeze({mode,anchor:Object.freeze({horizontal,vertical}),background:Object.freeze(background)}),
-  grade:Object.freeze({brightness,contrast,saturation})});
+  grade:Object.freeze({brightness,contrast,saturation}),blurRadius});
 }
 const sameDisplay=(a,b)=>a!==undefined&&JSON.stringify(a)===JSON.stringify(b);
 const words=n=>[Number(n&0xffffffffn),Number(n>>32n)];
@@ -147,6 +149,7 @@ export function createBrowserRenderer(canvas,{onPresented=()=>{},onError=()=>{},
  gl.texParameteri(gl.TEXTURE_2D,gl.TEXTURE_WRAP_S,gl.CLAMP_TO_EDGE);gl.texParameteri(gl.TEXTURE_2D,gl.TEXTURE_WRAP_T,gl.CLAMP_TO_EDGE);
  const max=gl.getParameter(gl.MAX_TEXTURE_SIZE), viewport=gl.getParameter(gl.MAX_VIEWPORT_DIMS);
  let closed=false,visible=false,generation=0,active=null,pending=null,raf=null,w=canvas.width,h=canvas.height,dirty=true,display,plan,key,appliedDisplay,appliedGeometry;
+ let blur,blurResult;
  const resource=event=>onResource(event);
  const enabled=()=>!closed&&visible&&!document.hidden;
  const closeBitmap=source=>source?.bitmap?.close();
@@ -179,11 +182,12 @@ export function createBrowserRenderer(canvas,{onPresented=()=>{},onError=()=>{},
      if(src.generation===generation){
       if(src.directVideo)directReady(src);
       resource({type:"upload-start",generation:src.generation});
+      // A lifecycle callback or visibility invalidation may retire work
+      // before the GL call. Never bind or submit a stale source.
+      if(!enabled()||src.generation!==generation)return;
+      if(src.directVideo){if(!src.directVideo.frameCurrent())return;directReady(src);}
+      gl.activeTexture(gl.TEXTURE0);gl.bindTexture(gl.TEXTURE_2D,tex);
       if(src.directVideo){
-       // A lifecycle callback or visibility invalidation may retire work
-       // before the GL call. Never submit that stale mutable frame.
-       if(!enabled()||src.generation!==generation||!src.directVideo.frameCurrent())return;
-       directReady(src);
        gl.texImage2D(gl.TEXTURE_2D,0,gl.RGBA8,gl.RGBA,gl.UNSIGNED_BYTE,src.directVideo.video);
       }
       else if(src.bitmap)gl.texImage2D(gl.TEXTURE_2D,0,gl.RGBA8,gl.RGBA,gl.UNSIGNED_BYTE,src.bitmap);
@@ -191,12 +195,28 @@ export function createBrowserRenderer(canvas,{onPresented=()=>{},onError=()=>{},
       if(gl.getError()!==gl.NO_ERROR)throw Error("WebGL texture upload failed");
       dirty=true;active={width:src.width,height:src.height,generation:src.generation,animate:src.animate,directVideo:src.directVideo};
       resource({type:"uploaded",generation:src.generation,bytes:src.width*src.height*4});
+      // A synchronous upload notification can hide or retire this fresh
+      // generation. The original texture has already changed, so a retired
+      // upload cannot be treated as the previously presentable active frame.
+      if(active?.generation===src.generation&&src.generation!==generation){active=null;blurResult=undefined;dirty=false;}
      }
     }finally{closeBitmap(src);}
    }
+   if(!enabled())return;
    if(active&&(active.animate||dirty)){
     if(active.directVideo)directIdentity(active);
+    const radius=display?.blurRadius??0;
+    let inputTexture=tex;
+    if(radius!==0){
+     if(!blurResult||blurResult.generation!==active.generation||blurResult.radius!==radius){
+      blur??=createSourceBlur(gl,vao);
+      const texture=blur.apply(tex,active.width,active.height,radius);
+      blurResult={generation:active.generation,radius,texture};
+     }
+     inputTexture=blurResult.texture;
+    }else if(blur){blur.dispose();blur=undefined;blurResult=undefined;}
     if(canvas.width!==w)canvas.width=w;if(canvas.height!==h)canvas.height=h;
+    gl.bindFramebuffer(gl.FRAMEBUFFER,null);gl.useProgram(program);gl.bindVertexArray(vao);gl.activeTexture(gl.TEXTURE0);gl.bindTexture(gl.TEXTURE_2D,inputTexture);
     gl.viewport(0,0,w,h);
     const ratio=(w/h)/(active.width/active.height);
     gl.uniform1i(uniforms.displayEnabled,display?1:0);
@@ -258,6 +278,7 @@ export function createBrowserRenderer(canvas,{onPresented=()=>{},onError=()=>{},
  function close(){
   if(closed)return;closed=true;cancel();clearPending();active=null;
   document.removeEventListener("visibilitychange",visibility);canvas.removeEventListener("webglcontextlost",contextLost);
+  blur?.dispose();blur=undefined;blurResult=undefined;
   if(!gl.isContextLost()){gl.deleteTexture(tex);gl.deleteVertexArray(vao);gl.deleteProgram(program);gl.clearColor(0,0,0,0);gl.clear(gl.COLOR_BUFFER_BIT);}
  }
  canvas.addEventListener("webglcontextlost",contextLost);document.addEventListener("visibilitychange",visibility);

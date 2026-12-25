@@ -27,3 +27,11 @@ functions check both supplied byte lengths before writing and reserve fallible
 workspace with no additional product limit. The allocating variant also checks
 allocation of the output. This is a CPU reference, not a claim of GPU acceleration,
 Gaussian filtering, or a particular real-time frame rate.
+
+The browser WebGL2 adapter additionally implements these exact source-byte
+semantics with its existing RGBA8 upload and an adaptive integer direct or
+prefix-sum pipeline. Its optional complete display control `blurRadius` is
+source-physical u32 texels, not a CSS pixel or output-size kernel. See
+[the browser adapter](../packages/browser-webgl/README.md#source-space-blur)
+for resource and lifecycle details. The portable Rust routine remains the
+reference and is not changed by the browser path.
