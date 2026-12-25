@@ -11,8 +11,9 @@ permissions:
 jobs:
   rust:
     strategy:
+      fail-fast: false
       matrix:
-        os: [ubuntu-latest, windows-latest]
+        os: [ubuntu-latest, windows-latest, macos-26]
     runs-on: ${{ matrix.os }}
     steps:
       - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
@@ -24,7 +25,11 @@ jobs:
         run: cargo +stable test --offline --locked --all-targets
 
   browser:
-    runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, macos-26]
+    runs-on: ${{ matrix.os }}
     steps:
       - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
         with:
@@ -38,6 +43,9 @@ jobs:
           npm --version
           tar --version
           chrome="$(command -v google-chrome || command -v google-chrome-stable || command -v chromium || command -v chromium-browser || true)"
+          if [ -z "$chrome" ] && [ -x "/Applications/Google Chrome.app/Contents/MacOS/Google Chrome" ]; then
+            chrome="/Applications/Google Chrome.app/Contents/MacOS/Google Chrome"
+          fi
           if [ -z "$chrome" ]; then
             echo 'Installed Chrome/Chromium required; browser gate was not run.' >&2
             exit 1

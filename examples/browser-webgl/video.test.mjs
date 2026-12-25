@@ -47,6 +47,10 @@ test('packed ESM silent local video snapshot lifecycle', {timeout:90000},async()
    assert.ok(proof.positive.counts.uploads>=3&&proof.positive.counts.decodes>proof.positive.counts.uploads);
    assert.equal(proof.positive.counts.revokes,1);assert.equal(proof.positive.counts.deletes,1);assert.equal(proof.errors.length,3);
    assert.equal(proof.counts.urls,proof.counts.revokes);
+   assert.ok(proof.direct.positive.frames>=3&&proof.direct.positive.uploads>=3);
+   assert.equal(proof.direct.positive.last.serial,2);assert.equal(proof.direct.positive.decodes,0);
+   assert.equal(proof.direct.positive.hideRetired,true);assert.equal(proof.direct.positive.abortRetired,true);
+   assert.equal(proof.direct.negatives.length,2);
    console.log(JSON.stringify({version:packed.version,integrity:packed.integrity,softwareGLRequested:software,proof}));
   }finally{clearTimeout(watchdog);}
  }finally{

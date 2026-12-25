@@ -9,7 +9,7 @@ export declare const imageSurfaceFactory:Readonly<{apiVersion:1;create:typeof cr
 /** Host-approved immutable local VP8 WebM Blob. MIME is a declared format,
  * not a complete container/track validation. All video output is muted. */
 export interface CheckedLocalVideo {readonly kind:"video";readonly id:string;readonly revision:number;readonly mime:"video/webm;codecs=vp8";readonly width:number;readonly height:number;readonly blob:Blob;}
-export interface VideoSurfaceInput {canvas:HTMLCanvasElement;source:Readonly<CheckedLocalVideo>;dim:number;signal:AbortSignal;onFrame:(size:SurfaceSize)=>void;onError:(error?:unknown)=>void;}
+export interface VideoSurfaceInput {canvas:HTMLCanvasElement;source:Readonly<CheckedLocalVideo>;dim:number;mode?:"snapshot"|"direct";signal:AbortSignal;onFrame:(size:SurfaceSize)=>void;onError:(error?:unknown)=>void;}
 export interface VideoSurface {resize(size:SurfaceSize):void;setVisible(visible:boolean):void;dispose():void;}
 export declare function createVideoSurface(input:VideoSurfaceInput):VideoSurface;
 export declare const videoSurfaceFactory:Readonly<{apiVersion:1;create:typeof createVideoSurface}>;

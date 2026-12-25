@@ -49,6 +49,22 @@ export function createBrowserRenderer(canvas,{onPresented=()=>{},onError=()=>{},
  const cancel=()=>{if(raf!==null){cancelAnimationFrame(raf);raf=null;}};
  const schedule=()=>{if(enabled()&&raf===null&&(pending||(active&&(active.animate||dirty))))raf=requestAnimationFrame(draw);};
  function fault(error){if(closed)return;close();onError(error);}
+ // Direct video is an internal SDK-owned descriptor, never a public source.
+ // The URL and owner predicates bind a mutable TexImageSource to the exact
+ // checked local video and current presentation generation.
+ function directIdentity(src){
+  const d=src.directVideo,v=d?.video;
+  if(!d||!(v instanceof HTMLVideoElement)||typeof d.url!=="string"||!d.url.startsWith("blob:")||
+     typeof d.ownerCurrent!=="function"||typeof d.frameCurrent!=="function"||!d.ownerCurrent()||
+     v.src!==d.url||v.currentSrc!==d.url||v.srcObject!==null||v.videoWidth!==src.width||v.videoHeight!==src.height||!v.muted||v.volume!==0)
+    throw Error("Direct video source identity changed");
+ }
+ function directReady(src){
+  directIdentity(src);
+  const d=src.directVideo,v=d.video;
+  if(!d.frameCurrent()||v.readyState<HTMLMediaElement.HAVE_CURRENT_DATA||v.paused||v.ended)
+    throw Error("Current direct video frame unavailable");
+ }
  function draw(ts){
   raf=null;if(!enabled())return;
   try {
@@ -56,16 +72,25 @@ export function createBrowserRenderer(canvas,{onPresented=()=>{},onError=()=>{},
     const src=pending;pending=null;
     try {
      if(src.generation===generation){
+      if(src.directVideo)directReady(src);
       resource({type:"upload-start",generation:src.generation});
-      if(src.bitmap)gl.texImage2D(gl.TEXTURE_2D,0,gl.RGBA8,gl.RGBA,gl.UNSIGNED_BYTE,src.bitmap);
+      if(src.directVideo){
+       // A lifecycle callback or visibility invalidation may retire work
+       // before the GL call. Never submit that stale mutable frame.
+       if(!enabled()||src.generation!==generation||!src.directVideo.frameCurrent())return;
+       directReady(src);
+       gl.texImage2D(gl.TEXTURE_2D,0,gl.RGBA8,gl.RGBA,gl.UNSIGNED_BYTE,src.directVideo.video);
+      }
+      else if(src.bitmap)gl.texImage2D(gl.TEXTURE_2D,0,gl.RGBA8,gl.RGBA,gl.UNSIGNED_BYTE,src.bitmap);
       else gl.texImage2D(gl.TEXTURE_2D,0,gl.RGBA8,src.width,src.height,0,gl.RGBA,gl.UNSIGNED_BYTE,src.pixels);
       if(gl.getError()!==gl.NO_ERROR)throw Error("WebGL texture upload failed");
-      dirty=true;active={width:src.width,height:src.height,generation:src.generation,animate:src.animate};
+      dirty=true;active={width:src.width,height:src.height,generation:src.generation,animate:src.animate,directVideo:src.directVideo};
       resource({type:"uploaded",generation:src.generation,bytes:src.width*src.height*4});
      }
     }finally{closeBitmap(src);}
    }
    if(active&&(active.animate||dirty)){
+    if(active.directVideo)directIdentity(active);
     if(canvas.width!==w)canvas.width=w;if(canvas.height!==h)canvas.height=h;
     gl.viewport(0,0,w,h);
     const ratio=(w/h)/(active.width/active.height);
@@ -91,11 +116,15 @@ export function createBrowserRenderer(canvas,{onPresented=()=>{},onError=()=>{},
   if(closed){closeBitmap(source);return "closed";}
   if(g!==generation){closeBitmap(source);resource({type:"stale"});return "stale";}
   try {
-   const {width,height,pixels,bitmap,animate=false}=source;validateSourceSize(width,height);
-   if(bitmap){if(!(bitmap instanceof ImageBitmap)||bitmap.width!==width||bitmap.height!==height||pixels!==undefined)throw RangeError("Invalid decoded image");}
+   const {width,height,pixels,bitmap,directVideo,animate=false}=source;validateSourceSize(width,height);
+   if(directVideo!==undefined){
+    if(bitmap!==undefined||pixels!==undefined||animate)throw Error("Invalid direct video source");
+    directReady(source);
+   }
+   else if(bitmap){if(!(bitmap instanceof ImageBitmap)||bitmap.width!==width||bitmap.height!==height||pixels!==undefined)throw RangeError("Invalid decoded image");}
    else if(!(pixels instanceof Uint8Array)||pixels.byteLength!==width*height*4)throw RangeError("Invalid RGBA8 source");
    // Transfer decoded bitmap ownership or copy caller-held mutable byte storage.
-   pending={width,height,bitmap,pixels:bitmap?undefined:new Uint8Array(pixels),animate:Boolean(animate),generation:g};
+   pending={width,height,bitmap,directVideo,pixels:bitmap||directVideo?undefined:new Uint8Array(pixels),animate:Boolean(animate),generation:g};
   }catch(error){closeBitmap(source);throw error;}
   schedule();return "accepted";
  }

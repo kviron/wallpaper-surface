@@ -29,12 +29,12 @@ async function syntheticVideo(){
   return blob;
  }finally{if(recorder&&recorder.state!=='inactive')recorder.stop();stream.getTracks().forEach(t=>t.stop());}
 }
-const events={urls:0,revokes:0,plays:0,callbacks:0,decodes:0,uploads:0,deletes:0};
+const events={urls:0,revokes:0,plays:0,callbacks:0,decodes:0,uploads:0,directUploads:0,deletes:0};
 const created=new Set(),revoked=new Set(),snapshots=new Map(),sampleByCanvas=new WeakMap();
-let heldBitmap=null,holdBitmap=false,heldPlay=null,holdPlay=false;
+let heldBitmap=null,holdBitmap=false,heldPlay=null,holdPlay=false,holdRaf=false,heldRaf=null,lastDirectUploadCallback=0;
 const original={decode:globalThis.createImageBitmap.bind(globalThis),url:URL.createObjectURL.bind(URL),revoke:URL.revokeObjectURL.bind(URL),
  play:HTMLMediaElement.prototype.play,rvfc:HTMLVideoElement.prototype.requestVideoFrameCallback,
- upload:WebGL2RenderingContext.prototype.texImage2D,drop:WebGL2RenderingContext.prototype.deleteTexture};
+ upload:WebGL2RenderingContext.prototype.texImage2D,drop:WebGL2RenderingContext.prototype.deleteTexture,raf:globalThis.requestAnimationFrame.bind(globalThis)};
 function pixelAt(drawable,x,y){
  const c=document.createElement('canvas');c.width=c.height=1;
  const ctx=c.getContext('2d',{willReadFrequently:true});ctx.drawImage(drawable,x,y,1,1,0,0,1,1);
@@ -64,21 +64,30 @@ function instrument(){
  WebGL2RenderingContext.prototype.texImage2D=function(...args){
   const bitmap=args.at(-1);
   if(snapshots.has(bitmap)){events.uploads++;sampleByCanvas.set(this.canvas,snapshots.get(bitmap));}
+  if(bitmap instanceof HTMLVideoElement){
+   // Diagnostic sampled actual mutable video immediately before the real GL
+   // call. Stable source patch and tolerance account for conversion differences.
+   events.directUploads++;lastDirectUploadCallback=events.callbacks;sampleByCanvas.set(this.canvas,pixelAt(bitmap,Math.floor(W/4),Math.floor(H/4)));
+  }
   return original.upload.apply(this,args);
  };
  WebGL2RenderingContext.prototype.deleteTexture=function(texture){if(texture)events.deletes++;return original.drop.call(this,texture);};
+ globalThis.requestAnimationFrame=callback=>original.raf(ts=>{
+  if(holdRaf&&events.callbacks>lastDirectUploadCallback){holdRaf=false;heldRaf={callbackSequence:events.callbacks,release:()=>callback(ts)};return;}
+  callback(ts);
+ });
 }
 function restore(){
  globalThis.createImageBitmap=original.decode;URL.createObjectURL=original.url;URL.revokeObjectURL=original.revoke;
  HTMLMediaElement.prototype.play=original.play;HTMLVideoElement.prototype.requestVideoFrameCallback=original.rvfc;
- WebGL2RenderingContext.prototype.texImage2D=original.upload;WebGL2RenderingContext.prototype.deleteTexture=original.drop;
+ WebGL2RenderingContext.prototype.texImage2D=original.upload;WebGL2RenderingContext.prototype.deleteTexture=original.drop;globalThis.requestAnimationFrame=original.raf;
 }
-function make(source){
+function make(source,mode){
  const canvas=document.createElement('canvas');document.body.append(canvas);
  const controller=new AbortController(),frames=[],errors=[];
- const port=videoSurfaceFactory.create({canvas,source,dim:DIM,signal:controller.signal,onFrame(size){
+ const port=videoSurfaceFactory.create({canvas,source,dim:DIM,mode,signal:controller.signal,onFrame(size){
   const input=sampleByCanvas.get(canvas);
-  check(input,'presented callback requires actual current uploaded snapshot');
+  check(input,'presented callback requires actual current uploaded video source');
   const actual=pixelAt(canvas,Math.floor(size.width/4),Math.floor(size.height/4));
   const expected=input.map((x,i)=>i===3?x:Math.round(x*(1-DIM)));
   check(actual.every((x,i)=>Math.abs(x-expected[i])<=2),'native decoded color/grade mismatch '+JSON.stringify({actual,expected}));
@@ -92,6 +101,88 @@ const ownedVideo=()=>document.querySelector('video');
 const counts=()=>({...events});
 const allClosed=()=>[...snapshots.keys()].every(b=>b.width===0&&b.height===0);
 const noExtra=(before,after,message)=>equal(after,before,message);
+
+async function directProof(source){
+ // Same immutable locally generated Blob as the snapshot path. Explicit
+ // direct mode has no ImageBitmap dependency or silent fallback.
+ const decode=globalThis.createImageBitmap;
+ globalThis.createImageBitmap=undefined;
+ const start=counts(),owner=make({...source,id:'direct'},'direct');lastDirectUploadCallback=events.callbacks;
+ const directWork=o=>({frames:o.frames.length,uploads:events.directUploads,callbacks:events.callbacks,decodes:events.decodes});
+ const releaseRaf=()=>{const held=heldRaf;heldRaf=null;held?.release();};
+ const arm=async o=>{
+  const before=directWork(o);holdRaf=true;
+  await wait(()=>heldRaf||o.errors.length,'hold real pending direct frame before renderer RAF');
+  check(!o.errors.length,'direct pending error '+o.errors[0]);
+  const after=directWork(o);
+  check(heldRaf.callbackSequence>lastDirectUploadCallback&&after.uploads===before.uploads,'held direct frame must follow real RVFC before GL submission');
+  return after;
+ };
+ let positive;
+ try{
+  owner.port.resize(size(1));await sleep(100);noExtra(start,counts(),'direct idle has no resources');
+  owner.port.setVisible(true);
+  await wait(()=>owner.frames.length>=3||owner.errors.length,'first actual direct frame');
+  check(!owner.errors.length,'direct upload failed '+owner.errors[0]);
+  const player=ownedVideo();
+  check(player&&player.muted&&player.volume===0&&player.loop,'muted direct playback');
+  equal(events.decodes,start.decodes,'direct mode does not snapshot');
+  const held=await arm(owner);owner.port.setVisible(false);
+  const hiddenTime=player.currentTime;releaseRaf();lastDirectUploadCallback=events.callbacks;
+  await sleep(350);equal(directWork(owner),held,'direct pending frame retired by hide');
+  check(player.paused&&player.currentTime===hiddenTime,'direct hidden playhead unchanged');
+  owner.port.setVisible(true);
+  await wait(()=>events.directUploads>held.uploads&&owner.frames.length>held.frames||owner.errors.length,'direct resumed fresh upload');
+  check(!owner.errors.length&&ownedVideo()===player,'direct same owner resume');
+  owner.port.resize(size(2,320,180));owner.port.resize(size(1));
+  await wait(()=>owner.frames.at(-1)?.serial===2||owner.errors.length,'direct exact resize');
+  check(!owner.errors.length,'direct resize failed '+owner.errors[0]);
+  const pending=await arm(owner);
+  owner.controller.abort();releaseRaf();lastDirectUploadCallback=events.callbacks;
+  await sleep(150);equal(directWork(owner),pending,'pending direct frame retired by abort');
+  check(!ownedVideo()&&player.paused&&!player.isConnected&&player.getAttribute('src')===null,'direct owner disposed');
+  equal([events.urls-start.urls,events.revokes-start.revokes,events.deletes-start.deletes],[1,1,1],'exact direct owner resource disposal');
+  equal(events.decodes,start.decodes,'direct path remains snapshot-free');
+  owner.port.resize(size(3));owner.port.setVisible(true);await sleep(100);equal(directWork(owner),pending,'direct retired owner cannot restart');
+  positive={frames:owner.frames.length,first:owner.frames[0],last:owner.frames.at(-1),uploads:events.directUploads-start.directUploads,decodes:events.decodes-start.decodes,hideRetired:true,abortRetired:true};
+ }finally{owner.dispose();holdRaf=false;releaseRaf();}
+ const negatives=[];
+ // Replace the SDK-owned media URL AFTER the real queued direct frame has
+ // been admitted but BEFORE the held renderer RAF performs the GL submission.
+ // Do not wait for browser metadata events: the renderer itself must reject.
+ const beforeReplace=counts(),replace=make({...source,id:'replace-direct'},'direct');
+ let alternate;
+ try{
+  lastDirectUploadCallback=events.callbacks;replace.port.resize(size(1));holdRaf=true;replace.port.setVisible(true);
+  await wait(()=>heldRaf||replace.errors.length,'direct replacement pending upload');
+  check(!replace.errors.length&&events.callbacks>beforeReplace.callbacks&&events.directUploads===beforeReplace.directUploads,'direct replacement held before upload');
+  const player=ownedVideo();alternate=original.url(source.blob);player.src=alternate;
+  releaseRaf();
+  check(replace.errors.length===1&&/identity changed/i.test(replace.errors[0]),'renderer rejected mutable source identity at GL boundary');
+  equal([events.directUploads,events.decodes],[beforeReplace.directUploads,beforeReplace.decodes],'replaced direct source no upload or snapshot');
+  check(!ownedVideo(),'replaced direct owner released');
+  negatives.push(replace.errors[0]);
+ }finally{replace.dispose();holdRaf=false;releaseRaf();if(alternate)original.revoke(alternate);}
+ // Real GL call capability failure is terminal. Simulate only the direct
+ // submission rejection, with correct ready video, not a fake success path.
+ const previousUpload=WebGL2RenderingContext.prototype.texImage2D;
+ let rejected=0;
+ WebGL2RenderingContext.prototype.texImage2D=function(...args){
+  if(args.at(-1) instanceof HTMLVideoElement){rejected++;throw Error('fixture direct texture unavailable');}
+  return previousUpload.apply(this,args);
+ };
+ const beforeFailure=counts(),failed=make({...source,id:'unavailable-direct'},'direct');
+ try{
+  failed.port.resize(size(1));failed.port.setVisible(true);
+  await wait(()=>failed.errors.length>0,'explicit direct texture failure');
+  equal(rejected,1,'no implicit retry of unavailable direct upload');
+  equal([failed.frames.length,events.decodes,events.directUploads],[0,beforeFailure.decodes,beforeFailure.directUploads],'no snapshot fallback');
+  failed.port.setVisible(false);failed.port.setVisible(true);await sleep(100);
+  equal(rejected,1,'failed direct owner is terminal');check(!ownedVideo(),'failed direct owner released');
+  negatives.push(failed.errors[0]);
+ }finally{failed.dispose();WebGL2RenderingContext.prototype.texImage2D=previousUpload;globalThis.createImageBitmap=decode;}
+ return {positive,negatives};
+}
 
 try{
  const blob=await syntheticVideo();
@@ -178,8 +269,9 @@ try{
  let rejected=false;const c=document.createElement('canvas');
  try{createVideoSurface({canvas:c,source:{...source,mime:'video/mp4'},dim:DIM,signal:new AbortController().signal,onFrame(){},onError(){}});}catch{rejected=true;}
  check(rejected,'unexpected MIME rejected before media resource');
+ const direct=await directProof(source);
  check(created.size===revoked.size&&allClosed(),'all local owner URLs and bitmap resources released');
- const result={passed:true,positive,errors,counts:counts(),silentInput:true,notes:'Original procedural silent VP8 input, actual local frame snapshots; no physical FPS or zero-copy claim'};
+ const result={passed:true,positive,direct,errors,counts:counts(),silentInput:true,notes:'Same original procedural silent VP8 input, default snapshots and explicit direct video texture; no physical FPS or zero-copy claim'};
  restore();await fetch('/result',{method:'POST',body:JSON.stringify(result)});
 }catch(error){
  restore();await fetch('/result',{method:'POST',body:JSON.stringify({passed:false,error:String(error),stack:error?.stack,events})});

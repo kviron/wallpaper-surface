@@ -16,12 +16,13 @@ function checkedSize(size){
 
 export const videoSurfaceFactory=Object.freeze({apiVersion:1,create:createVideoSurface});
 
-/** A checked local video, muted, looping, native frame-paced snapshot reference.
+/** A checked local video, muted, looping, native frame-paced snapshot/direct texture adapter.
  * The host owns admission of the immutable Blob. Neither MIME nor an EBML
  * prefix attests a complete container, codec, or track inventory.
  * No object URL, video element, metadata fetch or GL until visible and sized. */
-export function createVideoSurface({canvas,source,dim,signal,onFrame,onError}){
+export function createVideoSurface({canvas,source,dim,signal,onFrame,onError,mode="snapshot"}){
  const selection=checkedVideo(source);
+ if(mode!=="snapshot"&&mode!=="direct")throw new TypeError("Expected snapshot or direct video mode");
  if(!Number.isFinite(dim)||dim<0||dim>1)throw new RangeError("Invalid video dim");
  if(!(canvas instanceof HTMLCanvasElement)||!(signal instanceof AbortSignal)||typeof onFrame!=="function"||typeof onError!=="function")throw new TypeError("Expected surface callbacks and owner signal");
  let disposed=false,visible=false,latest,epoch=0,headerPending=false,headerChecked=false;
@@ -73,8 +74,8 @@ export function createVideoSurface({canvas,source,dim,signal,onFrame,onError}){
  }
  function openMedia(){
   const v=document.createElement("video");
-  if(typeof v.requestVideoFrameCallback!=="function"||typeof v.cancelVideoFrameCallback!=="function"||typeof createImageBitmap!=="function")
-    throw Error("Native video frame snapshot support unavailable");
+  if(typeof v.requestVideoFrameCallback!=="function"||typeof v.cancelVideoFrameCallback!=="function"||(mode==="snapshot"&&typeof createImageBitmap!=="function"))
+    throw Error(mode==="snapshot"?"Native video frame snapshot support unavailable":"Native direct video frame support unavailable");
   if(!v.canPlayType(selection.mime))throw Error("Local VP8 WebM playback unavailable");
   // Only an internally-created Blob URL is used. It is never exposed by the port.
   v.preload="metadata";v.defaultMuted=true;v.muted=true;v.volume=0;v.playsInline=true;v.loop=true;v.autoplay=false;v.controls=false;v.playbackRate=1;
@@ -131,7 +132,7 @@ export function createVideoSurface({canvas,source,dim,signal,onFrame,onError}){
    if(frameCallback!==entry)return;
    frameCallback=null;
    if(!current(owner,ticket))return;
-   void snapshot(owner,ticket);
+   void submitFrame(owner,ticket);
   });
   frameCallback=entry;
  }
@@ -150,18 +151,29 @@ export function createVideoSurface({canvas,source,dim,signal,onFrame,onError}){
    if(!frameCallback&&!decoding&&!queued)schedule(owner);
   }catch(error){fail(error);}
  }
- async function snapshot(mediaOwner,ticket){
+ async function submitFrame(mediaOwner,ticket){
   if(decoding)return;
   decoding=true;let bitmap;
   const renderer=engine;
   try{
    verifyIdentity(mediaOwner);
    if(mediaOwner.video.readyState<HTMLMediaElement.HAVE_CURRENT_DATA)return;
-   bitmap=await createImageBitmap(mediaOwner.video,{premultiplyAlpha:"none",colorSpaceConversion:"default"});
-   if(!current(mediaOwner,ticket)||renderer!==engine)return;
-   verifyIdentity(mediaOwner);
-   if(bitmap.width!==selection.width||bitmap.height!==selection.height)throw Error("Checked video snapshot dimensions changed");
-   const work=renderer.select(async()=>{const moved=bitmap;bitmap=null;return {width:selection.width,height:selection.height,bitmap:moved};});
+   let work;
+   if(mode==="direct"){
+    // Internal descriptor only; the public caller never supplies the video,
+    // a URL or the lifetime predicates. The renderer rechecks identity and
+    // readiness immediately before its actual mutable TexImageSource upload.
+    const directVideo={video:mediaOwner.video,url:mediaOwner.url,
+      ownerCurrent:()=>!disposed&&media===mediaOwner&&renderer===engine&&!signal.aborted,
+      frameCurrent:()=>current(mediaOwner,ticket)&&renderer===engine};
+    work=renderer.select(async()=>({width:selection.width,height:selection.height,directVideo}));
+   }else{
+    bitmap=await createImageBitmap(mediaOwner.video,{premultiplyAlpha:"none",colorSpaceConversion:"default"});
+    if(!current(mediaOwner,ticket)||renderer!==engine)return;
+    verifyIdentity(mediaOwner);
+    if(bitmap.width!==selection.width||bitmap.height!==selection.height)throw Error("Checked video snapshot dimensions changed");
+    work=renderer.select(async()=>{const moved=bitmap;bitmap=null;return {width:selection.width,height:selection.height,bitmap:moved};});
+   }
    const generation=renderer.state().generation;
    const item={generation,epoch:ticket};queued=item;
    const outcome=await work;
