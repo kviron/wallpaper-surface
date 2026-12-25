@@ -7,27 +7,45 @@ const wait=async(pred,message)=>{const end=performance.now()+8000;while(performa
 async function syntheticVideo(){
  check(typeof MediaRecorder==='function'&&MediaRecorder.isTypeSupported(MIME),'native VP8 recording unavailable');
  const source=document.createElement('canvas');source.width=W;source.height=H;
- const ctx=source.getContext('2d',{alpha:false}),stream=source.captureStream(0),[track]=stream.getVideoTracks();
- check(track&&typeof track.requestFrame==='function'&&stream.getAudioTracks().length===0,'silent native capture unavailable');
- const chunks=[];let recorder;
+ // A detached canvas can produce only a WebM header on some Chromium hosts.
+ // Attach and paint the original synthetic source during the real recording.
+ document.body.append(source);
+ const chunks=[];let recorder,stream;
  try{
+  const ctx=source.getContext('2d',{alpha:false});
+  // Original color patches and one moving stripe. No audio track, microphone or input media.
+  const paint=i=>{
+   ctx.fillStyle='rgb(180,35,20)';ctx.fillRect(0,0,W,H);
+   ctx.fillStyle='rgb(30,75,210)';ctx.fillRect(W/2,0,W/2,H);
+   ctx.fillStyle=i%2?'white':'black';ctx.fillRect((i*9)%(W-20),H*.8,20,H*.2);
+  };
+  paint(0);stream=source.captureStream(0);const [track]=stream.getVideoTracks();
+  check(track&&typeof track.requestFrame==='function'&&stream.getAudioTracks().length===0,'silent native capture unavailable');
   recorder=new MediaRecorder(stream,{mimeType:MIME,videoBitsPerSecond:1_000_000});
   const stopped=new Promise((yes,no)=>{recorder.onstop=yes;recorder.onerror=e=>no(e.error||Error('recorder error'));});
   recorder.ondataavailable=e=>{if(e.data.size)chunks.push(e.data)};
   recorder.start();const start=performance.now();
-  // Original color patches and one moving stripe. No audio track, microphone or input media.
   for(let i=0;i<60;i++){
    await sleep(Math.max(0,start+i*1000/20-performance.now()));
-   ctx.fillStyle='rgb(180,35,20)';ctx.fillRect(0,0,W,H);
-   ctx.fillStyle='rgb(30,75,210)';ctx.fillRect(W/2,0,W/2,H);
-   ctx.fillStyle=i%2?'white':'black';ctx.fillRect((i*9)%(W-20),H*.8,20,H*.2);
-   track.requestFrame();
+   paint(i);track.requestFrame();
   }
   await sleep(50);recorder.stop();await stopped;
   const blob=new Blob(chunks,{type:recorder.mimeType});
   check(blob.type===MIME&&blob.size>0,'nonempty native VP8 WebM recording required');
   return blob;
- }finally{if(recorder&&recorder.state!=='inactive')recorder.stop();stream.getTracks().forEach(t=>t.stop());}
+ }finally{try{if(recorder&&recorder.state!=='inactive')recorder.stop();}finally{stream?.getTracks().forEach(t=>t.stop());source.remove();}}
+}
+async function verifySyntheticVideo(blob){
+ // The test input must be browser-decodable before entering the SDK, not
+ // merely a nonempty Blob or declared MIME. Never use a different input.
+ const video=document.createElement('video'),url=URL.createObjectURL(blob);
+ try{
+  video.defaultMuted=true;video.muted=true;video.volume=0;video.playsInline=true;video.preload='auto';
+  video.src=url;video.load();
+  await wait(()=>video.readyState>=HTMLMediaElement.HAVE_CURRENT_DATA||video.error,'independent synthetic VP8 first frame');
+  check(!video.error,'independent synthetic VP8 decode failed: '+video.error?.code);
+  check(video.videoWidth===W&&video.videoHeight===H&&video.currentSrc===url&&video.srcObject===null&&video.muted&&video.volume===0,'independent synthetic VP8 metadata');
+ }finally{try{video.pause();video.removeAttribute('src');video.load();}finally{URL.revokeObjectURL(url);video.remove();}}
 }
 const events={urls:0,revokes:0,plays:0,callbacks:0,decodes:0,uploads:0,directUploads:0,deletes:0};
 const created=new Set(),revoked=new Set(),snapshots=new Map(),sampleByCanvas=new WeakMap();
@@ -236,7 +254,7 @@ async function videoDisplayProof(source,mode){
 }
 
 try{
- const blob=await syntheticVideo();recorded={bytes:blob.size,mime:blob.type};
+ const blob=await syntheticVideo();recorded={bytes:blob.size,mime:blob.type};await verifySyntheticVideo(blob);
  check(videoSurfaceFactory.apiVersion===1&&videoSurfaceFactory.create===createVideoSurface,'actual package export');
  check(typeof original.rvfc==='function'&&typeof HTMLVideoElement.prototype.cancelVideoFrameCallback==='function','native frame callback unavailable');
  instrument();
