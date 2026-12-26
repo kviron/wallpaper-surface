@@ -42,7 +42,7 @@ test('packed ESM silent local video snapshot lifecycle', {timeout:90000},async()
   const watchdog=setTimeout(()=>reject(Error('Video browser proof timed out')),65000);
   try{
    const proof=await result;
-   assert.equal(proof.passed,true,JSON.stringify(proof));assert.equal(proof.silentInput,true);
+   assert.equal(proof.passed,true,JSON.stringify(proof));assert.equal(proof.silentInput,true);assert.equal(proof.independentDecoded.length,2);assert.ok(proof.colorWitness.snapshot.samples>0&&proof.colorWitness.direct.samples>0);
    assert.ok(proof.positive.frames>=3);assert.equal(proof.positive.last.serial,2);
    assert.ok(proof.positive.counts.uploads>=3&&proof.positive.counts.decodes>proof.positive.counts.uploads);
    assert.equal(proof.positive.counts.revokes,1);assert.equal(proof.positive.counts.deletes,1);assert.equal(proof.errors.length,3);

@@ -45,11 +45,14 @@ async function verifySyntheticVideo(blob){
   await wait(()=>video.readyState>=HTMLMediaElement.HAVE_CURRENT_DATA||video.error,'independent synthetic VP8 first frame');
   check(!video.error,'independent synthetic VP8 decode failed: '+video.error?.code);
   check(video.videoWidth===W&&video.videoHeight===H&&video.currentSrc===url&&video.srcObject===null&&video.muted&&video.volume===0,'independent synthetic VP8 metadata');
+  independentDecoded=[pixelAt(video,Math.floor(W/4),Math.floor(H/4)),pixelAt(video,Math.floor(3*W/4),Math.floor(H/4))];
+  verifyDecodedPatch(independentDecoded[0],[180,35,20,255],'independent red');verifyDecodedPatch(independentDecoded[1],[30,75,210,255],'independent blue');
  }finally{try{video.pause();video.removeAttribute('src');video.load();}finally{URL.revokeObjectURL(url);video.remove();}}
 }
 const events={urls:0,revokes:0,plays:0,callbacks:0,decodes:0,uploads:0,directUploads:0,deletes:0,blurPasses:0,blurStorage:0};
 const created=new Set(),revoked=new Set(),snapshots=new Map(),uploadedSnapshots=new WeakSet(),sampleByCanvas=new WeakMap();
 const mediaDiagnostics=[];let recorded=null;
+const colorWitness={snapshot:{samples:0,maxDelta:0},direct:{samples:0,maxDelta:0}};let independentDecoded;
 let heldBitmap=null,holdBitmap=false,heldPlay=null,holdPlay=false,holdRaf=false,heldRaf=null,lastDirectUploadCallback=0,holdVideoCallback=false,heldVideoCallback=null;
 const original={decode:globalThis.createImageBitmap.bind(globalThis),url:URL.createObjectURL.bind(URL),revoke:URL.revokeObjectURL.bind(URL),
  play:HTMLMediaElement.prototype.play,rvfc:HTMLVideoElement.prototype.requestVideoFrameCallback,
@@ -59,6 +62,48 @@ function pixelAt(drawable,x,y){
  const c=document.createElement('canvas');c.width=c.height=1;
  const ctx=c.getContext('2d',{willReadFrequently:true});ctx.drawImage(drawable,x,y,1,1,0,0,1,1);
  return [...ctx.getImageData(0,0,1,1).data];
+}
+// Separate source-quality precondition for this intentionally lossy native VP8
+// fixture. The prior [141,27,21] presentation corresponds to source values up
+// to about [185,36,28] vs painted [180,35,20]. This new independent check
+// bounds decoded source drift; the shader/output comparison retains <=2.
+function verifyDecodedPatch(actual,nominal,label){
+ check(actual[3]===255&&actual.slice(0,3).every((v,i)=>Math.abs(v-nominal[i])<=8),label+' VP8 decoded fixture color '+JSON.stringify({actual,nominal}));
+}
+function readPacked(gl,framebuffer,x,y,width=1,height=1){
+ const prev=gl.getParameter(gl.READ_FRAMEBUFFER_BINDING),read=gl.getParameter(gl.READ_BUFFER),pack=gl.getParameter(gl.PIXEL_PACK_BUFFER_BINDING);
+ const settings=[gl.PACK_ALIGNMENT,gl.PACK_ROW_LENGTH,gl.PACK_SKIP_PIXELS,gl.PACK_SKIP_ROWS].map(name=>[name,gl.getParameter(name)]);
+ const out=new Uint8Array(width*height*4);
+ try{
+  gl.bindFramebuffer(gl.READ_FRAMEBUFFER,framebuffer);gl.bindBuffer(gl.PIXEL_PACK_BUFFER,null);
+  for(const [name] of settings)gl.pixelStorei(name,name===gl.PACK_ALIGNMENT?1:0);
+  gl.readBuffer(framebuffer?gl.COLOR_ATTACHMENT0:gl.BACK);
+  gl.readPixels(x,y,width,height,gl.RGBA,gl.UNSIGNED_BYTE,out);
+ }finally{for(const [name,value] of settings)gl.pixelStorei(name,value);gl.bindBuffer(gl.PIXEL_PACK_BUFFER,pack);gl.bindFramebuffer(gl.READ_FRAMEBUFFER,prev);gl.readBuffer(read);}
+ return out;
+}
+function withSourceTexture(witness,callback){
+ const {gl,texture}=witness;check(gl.isTexture(texture),'source texture witness must be live');
+ const prev=gl.getParameter(gl.READ_FRAMEBUFFER_BINDING),read=gl.getParameter(gl.READ_BUFFER),fbo=gl.createFramebuffer();check(fbo,'source witness framebuffer');
+ try{
+  gl.bindFramebuffer(gl.READ_FRAMEBUFFER,fbo);gl.framebufferTexture2D(gl.READ_FRAMEBUFFER,gl.COLOR_ATTACHMENT0,gl.TEXTURE_2D,texture,0);
+  check(gl.checkFramebufferStatus(gl.READ_FRAMEBUFFER)===gl.FRAMEBUFFER_COMPLETE,'source texture witness framebuffer incomplete');
+  return callback((x,y,w=1,h=1)=>readPacked(gl,fbo,x,y,w,h));
+ }finally{gl.bindFramebuffer(gl.READ_FRAMEBUFFER,prev);gl.readBuffer(read);gl.deleteFramebuffer(fbo);}
+}
+// Independent pixel-center fit mapping for the small synthetic test extents.
+function sourcePoint(size,display,x,y){
+ let sx=size.width/W,sy=size.height/H,ax=0.5,ay=0.5;
+ if(display){ax=display.fit.anchor.horizontal/1000;ay=display.fit.anchor.vertical/1000;const mode=display.fit.mode;if(mode==='native')sx=sy=1;else if(mode==='cover')sx=sy=Math.max(sx,sy);else if(mode==='contain')sx=sy=Math.min(sx,sy);}
+ else sx=sy=Math.max(sx,sy);
+ const u=(x+0.5-(size.width-W*sx)*ax)/sx,v=(y+0.5-(size.height-H*sy)*ay)/sy;
+ return u>=0&&u<W&&v>=0&&v<H?[Math.floor(u),Math.floor(v)]:null;
+}
+function sourcePixel(read,x,y,radius){
+ if(!radius)return [...read(x,y)];
+ const left=Math.max(0,x-radius),top=Math.max(0,y-radius),right=Math.min(W,x+radius+1),bottom=Math.min(H,y+radius+1),raw=read(left,top,right-left,bottom-top),n=raw.length/4,sums=[0,0,0,0];
+ for(let i=0;i<raw.length;i+=4){for(let c=0;c<3;c++)sums[c]+=raw[i+c]*raw[i+3];sums[3]+=raw[i+3];}
+ const a=Math.floor((sums[3]+Math.floor(n/2))/n);return a?[...sums.slice(0,3).map(v=>Math.floor((v+Math.floor(sums[3]/2))/sums[3])),a]:[0,0,0,0];
 }
 function instrument(){
  // Record factual metadata/error before the SDK handler retires its element.
@@ -92,14 +137,16 @@ function instrument(){
   return bitmap;
  };
  WebGL2RenderingContext.prototype.texImage2D=function(...args){
-  const bitmap=args.at(-1);
-  if(snapshots.has(bitmap)){uploadedSnapshots.add(bitmap);events.uploads++;sampleByCanvas.set(this.canvas,snapshots.get(bitmap));}
-  if(bitmap instanceof HTMLVideoElement){
-   // Diagnostic sampled actual mutable video immediately before the real GL
-   // call. Stable source patch and tolerance account for conversion differences.
-   events.directUploads++;lastDirectUploadCallback=events.callbacks;sampleByCanvas.set(this.canvas,pixelAt(bitmap,Math.floor(W/4),Math.floor(H/4)));
+  const bitmap=args.at(-1),snapshot=snapshots.has(bitmap),direct=bitmap instanceof HTMLVideoElement;
+  const canvas2d=snapshot?snapshots.get(bitmap):direct?pixelAt(bitmap,Math.floor(W/4),Math.floor(H/4)):undefined;
+  const result=original.upload.apply(this,args);
+  if(snapshot||direct){
+   if(snapshot){uploadedSnapshots.add(bitmap);events.uploads++;}else{events.directUploads++;lastDirectUploadCallback=events.callbacks;}
+   // Record actual texture binding after successful native submission. Do not
+   // consume GL errors; the production renderer proves acceptance before onFrame.
+   sampleByCanvas.set(this.canvas,{gl:this,texture:this.getParameter(this.TEXTURE_BINDING_2D),canvas2d,mode:direct?'direct':'snapshot'});
   }
-  return original.upload.apply(this,args);
+  return result;
  };
  WebGL2RenderingContext.prototype.drawArrays=function(...args){if(this.getParameter(this.FRAMEBUFFER_BINDING))events.blurPasses++;return original.draw.apply(this,args);};
  WebGL2RenderingContext.prototype.texStorage2D=function(...args){events.blurStorage++;return original.storage.apply(this,args);};
@@ -117,17 +164,26 @@ function restore(){
 }
 function make(source,mode,expectedPixel,observe,playback){
  const canvas=document.createElement('canvas');document.body.append(canvas);
- const controller=new AbortController(),frames=[],errors=[];
+ const controller=new AbortController(),frames=[],errors=[];let display;
  const port=videoSurfaceFactory.create({canvas,source,dim:DIM,mode,playback,signal:controller.signal,onFrame(size){
   const now=performance.now();
-  const input=sampleByCanvas.get(canvas);
-  check(input,'presented callback requires actual current uploaded video source');
-  const actual=pixelAt(canvas,Math.floor(size.width/4),Math.floor(size.height/4));
-  const expected=expectedPixel?expectedPixel(input):input.map((x,i)=>i===3?x:Math.round(x*(1-DIM)));
-  check(actual.every((x,i)=>Math.abs(x-expected[i])<=2),'native decoded color/grade mismatch '+JSON.stringify({actual,expected}));
-  check(canvas.width===size.width&&canvas.height===size.height,'exact reported frame dimensions');
+  const witness=sampleByCanvas.get(canvas);check(witness,'presented callback requires actual current uploaded video source');
+  check(canvas===witness.gl.canvas&&canvas.width===size.width&&canvas.height===size.height,'exact reported frame dimensions and GL owner');
+  const x=Math.floor(size.width/4),y=Math.floor(size.height/4),point=sourcePoint(size,display,x,y);
+  const actual=[...readPacked(witness.gl,null,x,size.height-1-y)];
+  let input,red,blue;
+  withSourceTexture(witness,read=>{
+   red=[...read(Math.floor(W/4),Math.floor(H/4))];blue=[...read(Math.floor(3*W/4),Math.floor(H/4))];
+   verifyDecodedPatch(red,[180,35,20,255],'native GL red');verifyDecodedPatch(blue,[30,75,210,255],'native GL blue');
+   input=point?sourcePixel(read,...point,display?.blurRadius??0):display.fit.background;
+  });
+  const expected=expectedPixel?expectedPixel(input):input.map((v,i)=>i===3?v:Math.round(v*(1-DIM)));
+  check(actual.every((v,i)=>Math.abs(v-expected[i])<=2),'native GL source/grade mismatch '+JSON.stringify({actual,expected,input,canvas2d:witness.canvas2d,red,point}));
+  const row=colorWitness[witness.mode],delta=Math.max(...red.map((v,i)=>Math.abs(v-witness.canvas2d[i])));row.samples++;
+  if(delta>row.maxDelta){row.maxDelta=delta;row.pair={canvas2d:witness.canvas2d,glSource:red,gradeInput:input,actual,expected};}
   observe?.(canvas,size,now);frames.push({serial:size.serial,width:size.width,height:size.height,pixel:actual});
  },onError(error){errors.push(String(error));}});
+ const setDisplay=port.setDisplay;port.setDisplay=options=>{setDisplay(options);display=options;};
  return {canvas,controller,frames,errors,port,dispose(){port.dispose();canvas.remove();}};
 }
 const size=(serial,width=240,height=240)=>({serial,width,height,dpr:1});
@@ -436,8 +492,8 @@ try{
  const blur=[await videoBlurProof(source,'snapshot'),await videoBlurProof(source,'direct')];
  const pacing=[await videoPacingProof(source,'snapshot'),await videoPacingProof(source,'direct')];
  check(created.size===revoked.size&&allClosed(),'all local owner URLs and bitmap resources released');
- const result={passed:true,positive,direct,display,blur,pacing,errors,counts:counts(),silentInput:true,notes:'Same original procedural silent VP8 input, default snapshots and explicit direct video texture; no physical FPS or zero-copy claim'};
+ const result={passed:true,positive,direct,display,blur,pacing,errors,counts:counts(),silentInput:true,independentDecoded,colorWitness,notes:'Same original procedural silent VP8 input, default snapshots and explicit direct video texture; no physical FPS or zero-copy claim'};
  restore();await fetch('/result',{method:'POST',body:JSON.stringify(result)});
 }catch(error){
- restore();await fetch('/result',{method:'POST',body:JSON.stringify({passed:false,error:String(error),stack:error?.stack,events,recorded,mediaDiagnostics})});
+ restore();await fetch('/result',{method:'POST',body:JSON.stringify({passed:false,error:String(error),stack:error?.stack,events,recorded,mediaDiagnostics,colorWitness,independentDecoded})});
 }

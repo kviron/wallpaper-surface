@@ -1,8 +1,32 @@
 //! Portable frame transport and reference CPU cover sampling. No OS capture.
+#[cfg(feature = "animated-image")]
+pub mod animated_image;
 mod blur;
+pub mod dynamics;
+pub mod effects;
+#[cfg(all(feature = "external-video", not(target_arch = "wasm32")))]
+pub mod external_video;
+#[cfg(feature = "font-raster")]
+pub mod font;
+pub mod frame_stream;
+#[cfg(feature = "image-decode")]
+pub mod media_image;
+#[cfg(all(feature = "native-gpu", not(target_arch = "wasm32")))]
+pub mod native_gpu;
+pub mod package;
+pub mod particles;
+pub mod runtime;
+pub mod scene;
+#[cfg(feature = "scene-json")]
+pub mod scene_json;
+#[cfg(all(feature = "scene-script", not(target_arch = "wasm32")))]
+pub mod scene_script;
+pub mod texture;
 pub use blur::{blur_rgba, blur_rgba_into};
 mod playback;
-pub use playback::{Crossfade, Easing, FramePacer, PresentationRate, TransitionState, mix_rgba, MixError};
+pub use playback::{
+    Crossfade, Easing, FramePacer, MixError, PresentationRate, TransitionState, mix_rgba,
+};
 mod color;
 pub use color::{GradeError, ImageGrade};
 mod render;
@@ -181,6 +205,32 @@ impl Surface {
                 bytes: owned,
             });
         }
+        s.sequence = sequence;
+        Ok(id)
+    }
+    /// Transfer owned tightly-packed RGBA bytes without cloning the payload.
+    /// A rejected offer drops the caller's owned bytes; the pending frame and
+    /// sequence remain unchanged. The logical byte length, not capacity, is
+    /// the frame contract. Oversized caller capacity is retired on admission.
+    pub fn publish_owned(&self, generation: &Generation, bytes: Vec<u8>) -> Result<FrameId, Error> {
+        let mut s = self.state.lock().map_err(|_| Error::Poisoned)?;
+        if s.closed {
+            return Err(Error::Closed);
+        }
+        if !Arc::ptr_eq(&s.epoch, &generation.0) {
+            return Err(Error::StaleGeneration);
+        }
+        let extent = s.epoch.extent;
+        if bytes.len() != extent.byte_len() {
+            return Err(Error::FrameLength);
+        }
+        let sequence = s.sequence.checked_add(1).ok_or(Error::SequenceExhausted)?;
+        let id = FrameId {
+            generation: s.epoch.number,
+            sequence,
+        };
+        let bytes = bytes.into_boxed_slice().into_vec();
+        s.pending = Some(Frame { id, extent, bytes });
         s.sequence = sequence;
         Ok(id)
     }

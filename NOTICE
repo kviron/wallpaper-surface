@@ -1,2 +1,48 @@
 Wallpaper Surface SDK
 Copyright 2026 kviron
+
+Optional scene-json feature references independently distributed crates:
+serde_core 1.0.230, serde_json 1.0.157, itoa 1.0.19 (MIT OR Apache-2.0);
+memchr 2.8.4 (Unlicense OR MIT); zmij 1.0.23 (MIT).
+Original license files and notices remain with their sources.
+No third-party implementation is vendored here. See docs/scene-json.md.
+Optional texture-lz4 feature references independently distributed lz4_flex 0.14.0
+(MIT, Copyright 2020 Pascal Seitz). Original license remains with its source.
+
+Optional native-gpu feature references independently distributed wgpu 24.0.5,
+wgpu-core 24.0.5, wgpu-hal 24.0.4, wgpu-types 24.0.0, naga 24.0.0
+(MIT OR Apache-2.0) and platform-specific dependencies pinned in Cargo.lock.
+Applicable upstream license files/notices remain with their sources and must
+be included by distributors. No implementation is vendored; see docs/native-gpu.md.
+
+Optional font-raster references independently distributed ttf-parser 0.25.1
+(MIT OR Apache-2.0) and ab_glyph_rasterizer 0.1.10 (Apache-2.0). Their original
+licenses/notices remain with their sources; no font or third-party implementation
+is vendored. See docs/font-raster.md.
+
+Optional image-decode references independently distributed image 0.25.10,
+png 0.18.1, image-webp 0.2.4 (MIT OR Apache-2.0), zune-jpeg 0.5.15 and
+zune-core 0.5.3 (MIT OR Apache-2.0 OR Zlib) plus permissive transitive
+crates pinned in Cargo.lock. Applicable original license files/notices
+remain with their sources and must be included by distributors; see
+docs/media-image.md. No third-party implementation/media is vendored.
+
+Optional animated-image references independently distributed image 0.25.10
+and its gif 0.14.2 and weezl 0.1.12 (MIT OR Apache-2.0), color_quant 1.1.0
+(MIT) and existing PNG/WebP dependencies pinned in Cargo.lock. Applicable
+original license files/notices remain with their sources and must be included
+by distributors. No third-party implementation/media is vendored; see
+docs/animated-image.md.
+
+Optional external-video invokes separately installed, host-granted FFmpeg/
+ffprobe programs via fixed pipe-only process protocol. No FFmpeg binary,
+library, source, or media is included or linked; distributors of those
+programs are responsible for applicable upstream licenses. See
+docs/external-video.md.
+
+Experimental scene-script references independently distributed Wasmtime 51.0.1
+(Apache-2.0 WITH LLVM-exception) and permissive dependencies pinned in Cargo.lock,
+serde 1.0.230 (MIT OR Apache-2.0), and a separately licensed built guest
+from QuickJS-NG v0.19.0 (MIT), WASI-libc and LLVM compiler-rt. The exact guest
+build provenance and complete applicable original notices are preserved under
+guest/scene-script/. No Frame-rust implementation or author media included.

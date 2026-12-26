@@ -1,0 +1,94 @@
+{
+  "license": "Apache-2.0 original wrapper; independently licensed QuickJS-NG and wasi-libc/compiler-rt binary portions; see notices",
+  "quickjs": {
+    "version": "v0.19.0",
+    "url": "https://github.com/quickjs-ng/quickjs/releases/download/v0.19.0/quickjs-amalgam.zip",
+    "sha256": "755a7a2f1c432402e31d7b7e903be09ce30d73a3be6ed4c9f219e1c0621946c7",
+    "bytes": 585908
+  },
+  "wasi_sdk": {
+    "version": "29.0 x86_64 Linux",
+    "url": "https://github.com/WebAssembly/wasi-sdk/releases/download/wasi-sdk-29/wasi-sdk-29.0-x86_64-linux.tar.gz",
+    "sha256": "87d1d1a2879d139cdc624b968efad3d4a97b8078cdff95e63ac88ecafd1a0171",
+    "bytes": 119441678,
+    "clang": "21.1.4-wasi-sdk llvm 222fc11f2b8f25f6a0f4976272ef1bb7bf49521d",
+    "wasi_libc_commit": "ac020b86fd44bafe60aa4fa12f407d16e3731329"
+  },
+  "build": "build_guest.sh /absolute/path/wasi-sdk-29.0-x86_64-linux; same official verified amalgam. No QJS_BUILD_LIBC. Guest-local denied libc fallbacks; no runtime WASI imports. Static proof only; no guest executed in cloud.",
+  "files": {
+    "scene_guest.wasm": {
+      "bytes": 1103638,
+      "sha256": "1289c826663de069c937ec172c8060610dc59f65d8810619fb640f4499ee36da"
+    },
+    "scene_guest.c": {
+      "bytes": 14661,
+      "sha256": "35bc6260d0daef05c5f13962679792efd6537dbfda786cdf60542f79f374ecfe"
+    },
+    "guest_denied.c": {
+      "bytes": 1202,
+      "sha256": "e4d4c355a90e9a07ef9384664ecebd009cc593cfc32306ae34d7f4afdfad730b"
+    },
+    "build_guest.sh": {
+      "bytes": 888,
+      "sha256": "a772a9d2a22361fe9ca9d974a59b61c0cdaee51f72cf0a9ad99e858827ca3d99"
+    },
+    "verify_guest.py": {
+      "bytes": 2204,
+      "sha256": "36a5c24324701f21ddca0572cb1dad60df752d4c60da318963a49c2f1cc6adc7"
+    },
+    "static-manifest.json": {
+      "bytes": 1336,
+      "sha256": "ffe0c4ab392313c18dd86df8b3d16ba900688f2b22ae412c4bac4bc5e09211f0"
+    },
+    "third-party-notices/LICENSE-compiler-rt.txt": {
+      "bytes": 16708,
+      "sha256": "1a8f1058753f1ba890de984e48f0242a3a5c29a6a8f2ed9fd813f36985387e8d"
+    },
+    "third-party-notices/LICENSE-quickjs-ng.txt": {
+      "bytes": 1212,
+      "sha256": "96f73f9d2a16c21a36b418f06073be26e7d6d5e7c1bc99756b21a4f2c74ef171"
+    },
+    "third-party-notices/LICENSE-wasi-libc.txt": {
+      "bytes": 910,
+      "sha256": "2711a8b5a5cdfef0e639f96c1aca12ae23d7d64a02d0507f1bdf14d2b27bbc3a"
+    },
+    "third-party-notices/quickjs-amalgam-notices.txt": {
+      "bytes": 16288,
+      "sha256": "47b2bd2a1312ecdf9056ed4d599df1cce5a4194e1c19bbc7080a9d18f90131e2"
+    },
+    "third-party-notices/wasi-libc-LICENSE-APACHE-LLVM.txt": {
+      "bytes": 12243,
+      "sha256": "268872b9816f90fd8e85db5a28d33f8150ebb8dd016653fb39ef1f94f2686bc5"
+    },
+    "third-party-notices/wasi-libc-LICENSE-APACHE.txt": {
+      "bytes": 10847,
+      "sha256": "a60eea817514531668d7e00765731449fe14d059d3249e0bc93b36de45f759f2"
+    },
+    "third-party-notices/wasi-libc-LICENSE-MIT.txt": {
+      "bytes": 1023,
+      "sha256": "23f18e03dc49df91622fe2a76176497404e46ced8a715d9d2b67a7446571cca3"
+    },
+    "third-party-notices/wasi-libc-cloudlibc-LICENSE.txt": {
+      "bytes": 1292,
+      "sha256": "c8b789cf5a746611e6300a0cc7750dbf92b61912a709d04e639245f7290656d0"
+    },
+    "third-party-notices/wasi-libc-dlmalloc-notice.txt": {
+      "bytes": 28002,
+      "sha256": "1096a42cd80e41cd7b4fca4d51bb9d022244aed2e9d8f7d638a5b20da2d2c6e7"
+    },
+    "third-party-notices/wasi-libc-emmalloc-notice.txt": {
+      "bytes": 1697,
+      "sha256": "7183e99e2e38682c7c602c86ada92c686a84eb99aea346fc8ba8a44f3b3684f6"
+    },
+    "third-party-notices/wasi-libc-musl-COPYRIGHT.txt": {
+      "bytes": 6204,
+      "sha256": "f9bc4423732350eb0b3f7ed7e91d530298476f8fec0c6c427a1c04ade22655af"
+    },
+    "third-party-notices/wasi-libc-musl-fts-COPYING.txt": {
+      "bytes": 1514,
+      "sha256": "55af87e4017668f54467a3380e7ebbac5e672d8c763bfe95e6fc882a6fdc4046"
+    }
+  },
+  "abi": "engine-v2: callback-only readonly timing and bounded engine timer closures",
+  "parent_guest_sha256": "7e3ecc840a6cb27ccb5b24c86ec34e929a545ec661f48d6a20f85fc337ff4b67"
+}

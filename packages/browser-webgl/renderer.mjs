@@ -14,6 +14,15 @@ export function checkedDisplay(options){
  return Object.freeze({fit:Object.freeze({mode,anchor:Object.freeze({horizontal,vertical}),background:Object.freeze(background)}),
   grade:Object.freeze({brightness,contrast,saturation}),blurRadius});
 }
+// S3TC level-zero admission: dimensions are whole blocks; encoded size is exact.
+export function compressedByteLength(format,width,height){
+ if(!Number.isSafeInteger(width)||!Number.isSafeInteger(height)||width<4||height<4||width%4||height%4)throw RangeError("Compressed texture requires whole 4x4 blocks");
+ const block=format==="bc1-rgba"?8:format==="bc2-rgba"||format==="bc3-rgba"?16:0;
+ if(!block)throw RangeError("Unsupported compressed texture format");
+ const bytes=BigInt(width/4)*BigInt(height/4)*BigInt(block);
+ if(bytes>BigInt(Number.MAX_SAFE_INTEGER))throw RangeError("Compressed texture byte length overflow");
+ return Number(bytes);
+}
 const sameDisplay=(a,b)=>a!==undefined&&JSON.stringify(a)===JSON.stringify(b);
 export function checkedTransition(value){
  const keys=value&&typeof value==="object"&&!Array.isArray(value)?Object.keys(value):[];
@@ -72,7 +81,9 @@ function fitPlan(sw,sh,tw,th,fit){
 /** Original browser-owned WebGL2 renderer, one texture upload per accepted source.
  * Internal engine. The public factory handles checked raster decode/lifecycle.
  * Event hooks communicate resource lifecycle only, not diagnostics or timings. */
-export function createBrowserRenderer(canvas,{onPresented=()=>{},onError=()=>{},onResource=()=>{},onCandidateError=()=>{},dim=0}={}){
+export function createBrowserRenderer(canvas,{onPresented=()=>{},onError=()=>{},onResource=()=>{},onCandidateError=()=>{},dim=0,directUploadStrategy="redefine"}={}){
+ // Internal A/B probe option. Public factories remain on the verified reference path.
+ if(directUploadStrategy!=="redefine"&&directUploadStrategy!=="reuse")throw new RangeError("Invalid direct upload strategy");
  if(!Number.isFinite(dim)||dim<0||dim>1)throw new RangeError("Invalid image dim");
  const gl=canvas.getContext("webgl2",{alpha:true,premultipliedAlpha:false,antialias:false,preserveDrawingBuffer:false});
  if(!gl)throw Error("WebGL2 unavailable");
@@ -278,14 +289,27 @@ export function createBrowserRenderer(canvas,{onPresented=()=>{},onError=()=>{},
       if(src.transition&&active){admitFade(src);}
       else {
       gl.activeTexture(gl.TEXTURE0);gl.bindTexture(gl.TEXTURE_2D,tex);
+      let uploadKind="define";
       if(src.directVideo){
-       gl.texImage2D(gl.TEXTURE_2D,0,gl.RGBA8,gl.RGBA,gl.UNSIGNED_BYTE,src.directVideo.video);
+       // Reuse storage only when the exact texture owner's previous successful
+       // definition is still active, with identical video object, URL and size.
+       // This internal experiment fails closed on GL error; the public factory
+       // retains the reference definition path until measurements support change.
+       if(directUploadStrategy==="reuse"&&active?.directVideo?.video===src.directVideo.video&&
+           active.directVideo.url===src.directVideo.url&&active.width===src.width&&active.height===src.height){
+        gl.texSubImage2D(gl.TEXTURE_2D,0,0,0,gl.RGBA,gl.UNSIGNED_BYTE,src.directVideo.video);
+        uploadKind="subimage";
+       }else gl.texImage2D(gl.TEXTURE_2D,0,gl.RGBA8,gl.RGBA,gl.UNSIGNED_BYTE,src.directVideo.video);
+      }
+      else if(src.compressed){
+       gl.compressedTexImage2D(gl.TEXTURE_2D,0,src.compressed.internalFormat,src.width,src.height,0,src.compressed.blocks);
+       uploadKind="compressed";
       }
       else if(src.bitmap)gl.texImage2D(gl.TEXTURE_2D,0,gl.RGBA8,gl.RGBA,gl.UNSIGNED_BYTE,src.bitmap);
       else gl.texImage2D(gl.TEXTURE_2D,0,gl.RGBA8,src.width,src.height,0,gl.RGBA,gl.UNSIGNED_BYTE,src.pixels);
       if(gl.getError()!==gl.NO_ERROR)throw Error("WebGL texture upload failed");
       dirty=true;active={width:src.width,height:src.height,generation:src.generation,animate:src.animate,directVideo:src.directVideo};
-      resource({type:"uploaded",generation:src.generation,bytes:src.width*src.height*4});
+      resource({type:"uploaded",generation:src.generation,bytes:src.compressed?.blocks.byteLength??src.width*src.height*4,uploadKind});
       // A synchronous upload notification can hide or retire this fresh
       // generation. The original texture has already changed, so a retired
       // upload cannot be treated as the previously presentable active frame.
@@ -376,6 +400,13 @@ export function createBrowserRenderer(canvas,{onPresented=()=>{},onError=()=>{},
   if(!Number.isSafeInteger(x)||!Number.isSafeInteger(y)||x<1||y<1||x>limitX||y>limitY)throw RangeError("Invalid browser surface dimensions");
  }
  function validateSourceSize(x,y){checkSize(x,y,max,max);}
+ let s3tc;
+ function validateCompressedSourceSize(x,y,format){
+  validateSourceSize(x,y);compressedByteLength(format,x,y);
+  s3tc??=gl.getExtension("WEBGL_compressed_texture_s3tc");
+  if(!s3tc)throw Error("S3TC unavailable; use host CPU-decoded RGBA source");
+  return format==="bc1-rgba"?s3tc.COMPRESSED_RGBA_S3TC_DXT1_EXT:format==="bc2-rgba"?s3tc.COMPRESSED_RGBA_S3TC_DXT3_EXT:s3tc.COMPRESSED_RGBA_S3TC_DXT5_EXT;
+ }
  async function select(load,transition){
   if(closed)return "closed";
   if(fade)return "busy";
@@ -386,10 +417,16 @@ export function createBrowserRenderer(canvas,{onPresented=()=>{},onError=()=>{},
   if(closed){closeBitmap(source);return "closed";}
   if(g!==generation){closeBitmap(source);resource({type:"stale"});return "stale";}
   try {
-   const {width,height,pixels,bitmap,directVideo,animate=false}=source;validateSourceSize(width,height);
+   const {width,height,pixels,bitmap,directVideo,compressed,animate=false}=source;validateSourceSize(width,height);
    if(directVideo!==undefined){
-    if(transition!==undefined||bitmap!==undefined||pixels!==undefined||animate)throw Error("Invalid direct video source");
+    if(transition!==undefined||bitmap!==undefined||pixels!==undefined||compressed!==undefined||animate)throw Error("Invalid direct video source");
     directReady(source);
+   }
+   else if(compressed!==undefined){
+    if(transition!==undefined||bitmap!==undefined||pixels!==undefined||animate||!(compressed?.blocks instanceof Uint8Array)||compressed.blocks.byteLength!==compressedByteLength(compressed.format,width,height))throw RangeError("Invalid compressed source");
+    const internalFormat=validateCompressedSourceSize(width,height,compressed.format);
+    pending={width,height,compressed:{internalFormat,blocks:new Uint8Array(compressed.blocks)},animate:false,generation:g};
+    schedule();return "accepted";
    }
    else if(bitmap){if(!(bitmap instanceof ImageBitmap)||bitmap.width!==width||bitmap.height!==height||pixels!==undefined)throw RangeError("Invalid decoded image");}
    else if(!(pixels instanceof Uint8Array)||pixels.byteLength!==width*height*4)throw RangeError("Invalid RGBA8 source");
@@ -397,6 +434,15 @@ export function createBrowserRenderer(canvas,{onPresented=()=>{},onError=()=>{},
    pending={width,height,bitmap,directVideo,pixels:bitmap||directVideo?undefined:new Uint8Array(pixels),animate:Boolean(animate),generation:g,transition};
   }catch(error){closeBitmap(source);throw error;}
   schedule();return "accepted";
+ }
+ // Synchronous trusted, owned RGBA frame admission. No pending load promises.
+ // The caller must retain exclusive ownership until frame receipt or discard.
+ function selectOwnedRgbaFrame(width,height,pixels){
+  if(!enabled()||fade)throw Error("Frame renderer unavailable");
+  validateSourceSize(width,height);
+  if(!(pixels instanceof Uint8Array)||!(pixels.buffer instanceof ArrayBuffer)||pixels.byteOffset!==0||pixels.byteLength!==pixels.buffer.byteLength||BigInt(pixels.byteLength)!==BigInt(width)*BigInt(height)*4n)throw RangeError("Invalid owned RGBA bytes");
+  const g=++generation;clearPending();pending={width,height,pixels,animate:false,generation:g};
+  schedule();return g;
  }
  function setDisplay(options){if(closed)return;const next=checkedDisplay(options);if(sameDisplay(display,next))return;display=next;dirty=true;schedule();}
  function resize(width,height){if(closed)return;checkSize(width,height,viewport[0],viewport[1]);w=width;h=height;dirty=true;schedule();}
@@ -406,6 +452,13 @@ export function createBrowserRenderer(canvas,{onPresented=()=>{},onError=()=>{},
  }
  function setVisible(value){if(closed)return;visible=Boolean(value);visibility();}
  function discardPending(){if(closed)return;generation++;clearPending();}
+ // Stream-only invalidation: never redraw a retired source/size generation.
+ // Existing image/video/transition retain-old readiness rules are unchanged.
+ function revokeOwnedFrame(){
+  if(closed)return;discardPending();cancel();active=null;dirty=false;blurResult=undefined;
+  blur?.dispose();blur=undefined;
+  if(!gl.isContextLost()){gl.bindFramebuffer(gl.FRAMEBUFFER,null);gl.clearColor(0,0,0,0);gl.clear(gl.COLOR_BUFFER_BIT);}
+ }
  function contextLost(){fault(Error("WebGL context lost"));}
  function close(){
   if(closed)return;closed=true;cancel();clearPending();active=null;
@@ -414,5 +467,5 @@ export function createBrowserRenderer(canvas,{onPresented=()=>{},onError=()=>{},
   if(!gl.isContextLost()){gl.deleteTexture(tex);gl.deleteVertexArray(vao);gl.deleteProgram(program);gl.clearColor(0,0,0,0);gl.clear(gl.COLOR_BUFFER_BIT);}
  }
  canvas.addEventListener("webglcontextlost",contextLost);document.addEventListener("visibilitychange",visibility);
- return {select,resize,setDisplay,setVisible,discardPending,validateSourceSize,close,state:()=>({closed,generation,active:active?.generation??null,transition:fade?.generation??null,rafPending:raf!==null})};
+ return {select,selectOwnedRgbaFrame,resize,setDisplay,setVisible,discardPending,revokeOwnedFrame,validateSourceSize,validateCompressedSourceSize,close,state:()=>({closed,generation,active:active?.generation??null,transition:fade?.generation??null,rafPending:raf!==null})};
 }

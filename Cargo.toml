@@ -7,6 +7,30 @@ license = "Apache-2.0"
 authors = ["kviron"]
 repository = "https://github.com/kviron/wallpaper-surface"
 publish = false
-include = ["/Cargo.toml", "/README.md", "/LICENSE", "/NOTICE", "/docs/*.md", "/src/*.rs", "/tests/*.rs", "/tests/*.mjs", "/tests/*.html", "/tests/display-goldens.json", "/tests/blur-goldens.json", "/examples/*.rs", "/examples/*.html", "/web/*.mjs"]
+include = ["/Cargo.toml", "/README.md", "/LICENSE", "/NOTICE", "/docs/*.md", "/src/*.rs", "/src/*.wgsl", "/tests/*.rs", "/tests/*.mjs", "/tests/*.html", "/tests/display-goldens.json", "/tests/blur-goldens.json", "/examples/*.rs", "/examples/*.html", "/web/*.mjs", "/guest/scene-script/**"]
+
+[features]
+default = []
+scene-json = ["dep:serde_core", "dep:serde_json"]
+texture-lz4 = ["dep:lz4_flex"]
+native-gpu = ["dep:wgpu"]
+font-raster = ["dep:ttf-parser", "dep:ab_glyph_rasterizer"]
+image-decode = ["dep:image"]
+animated-image = ["dep:image", "image/gif"]
+external-video = []
+scene-script = ["dep:wasmtime", "dep:serde", "dep:serde_json", "dep:sha2"]
 
 [dependencies]
+image = { version = "=0.25.10", default-features = false, features = ["png", "jpeg", "webp"], optional = true }
+ttf-parser = { version = "=0.25.1", default-features = false, features = ["std"], optional = true }
+ab_glyph_rasterizer = { version = "=0.1.10", optional = true }
+serde_core = { version = "=1.0.230", optional = true }
+serde = { version = "=1.0.230", default-features = false, features = ["derive", "std"], optional = true }
+serde_json = { version = "=1.0.157", optional = true }
+sha2 = { version = "=0.10.9", optional = true }
+
+lz4_flex = { version = "=0.14.0", default-features = false, features = ["std", "safe-encode", "safe-decode", "checked-decode"], optional = true }
+
+[target.'cfg(not(target_arch = "wasm32"))'.dependencies]
+wgpu = { version = "=24.0.5", default-features = false, features = ["wgsl", "dx12", "metal"], optional = true }
+wasmtime = { version = "=51.0.1", default-features = false, features = ["runtime", "cranelift", "std"], optional = true }

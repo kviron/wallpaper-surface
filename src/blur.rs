@@ -24,6 +24,16 @@ pub fn blur_rgba_into(
     radius: u32,
     destination: &mut [u8],
 ) -> Result<(), Error> {
+    blur_rgba_into_workspace(source, extent, radius, destination, &mut Vec::new())
+}
+/// Shared reference kernel for callers that own reusable scratch storage.
+pub(crate) fn blur_rgba_into_workspace(
+    source: &[u8],
+    extent: Extent,
+    radius: u32,
+    destination: &mut [u8],
+    sums: &mut Vec<[u128; 4]>,
+) -> Result<(), Error> {
     let len = extent.byte_len();
     if source.len() != len || destination.len() != len {
         return Err(Error::FrameLength);
@@ -40,14 +50,16 @@ pub fn blur_rgba_into(
     // One vertical accumulator per x. Max sum is 255*255 pixels per
     // sample times at most (u32::MAX)^2 samples; u128 is exact.
     // try_reserve_exact also rejects capacity overflow.
-    let mut sums = Vec::<[u128; 4]>::new();
-    sums.try_reserve_exact(width)
-        .map_err(|_| Error::AllocationFailed)?;
+    if sums.capacity() < width {
+        sums.try_reserve_exact(width - sums.len())
+            .map_err(|_| Error::AllocationFailed)?;
+    }
     sums.resize(width, [0; 4]);
+    sums.fill([0; 4]);
 
     let row = |y: usize| &source[y * stride..(y + 1) * stride];
     for y in 0..=radius.min(height - 1) {
-        update_row(row(y), radius, &mut sums, true);
+        update_row(row(y), radius, sums, true);
     }
     for y in 0..height {
         let vertical_count = window_count(y, height, radius) as u128;
@@ -70,11 +82,11 @@ pub fn blur_rgba_into(
         // Move the clipped vertical window one row. Each source row enters
         // once and exits at most once (each horizontal pass is linear).
         if y >= radius {
-            update_row(row(y - radius), radius, &mut sums, false);
+            update_row(row(y - radius), radius, sums, false);
         }
         let entering = y.saturating_add(radius).saturating_add(1);
         if entering < height {
-            update_row(row(entering), radius, &mut sums, true);
+            update_row(row(entering), radius, sums, true);
         }
     }
     Ok(())

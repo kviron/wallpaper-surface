@@ -45,6 +45,10 @@ impl ImageGrade {
         })
     }
 
+    #[cfg(all(feature = "native-gpu", not(target_arch = "wasm32")))]
+    pub(crate) fn parameters(self) -> (i16, u16, u16) {
+        (self.brightness, self.contrast, self.saturation)
+    }
     /// Apply to complete pixels in place. Length errors are detected before
     /// any write. Every alpha byte survives exactly, including zero and 255.
     pub fn apply_rgba8(self, rgba: &mut [u8]) -> Result<(), GradeError> {
